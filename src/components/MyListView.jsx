@@ -20,73 +20,78 @@ function timeAgo(ts) {
 }
 
 function HistoryCard({ entry, onResume, onRemove }) {
+  const [imgError, setImgError] = useState(false);
+  const src = entry.poster || entry.backdrop;
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onResume();
+    }
+  };
+
   return (
     <motion.div
       layout
-      initial={{ opacity: 0, y: 16 }}
+      className="history-card"
+      role="button"
+      tabIndex={0}
+      aria-label={`Resume ${entry.title}${entry.type === 'tv' && entry.season ? ` Season ${entry.season} Episode ${entry.episode}` : ''}`}
+      initial={{ opacity: 0, y: 14 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.9 }}
-      style={{
-        position: 'relative', borderRadius: 8, overflow: 'hidden',
-        background: 'var(--bg-surface)', border: '1px solid rgba(255,255,255,0.05)',
-        cursor: 'pointer', transition: 'border-color 0.2s',
-      }}
-      onMouseEnter={e => e.currentTarget.style.borderColor = 'rgba(255,255,255,0.15)'}
-      onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(255,255,255,0.05)'}
+      exit={{ opacity: 0, scale: 0.92 }}
       onClick={onResume}
+      onKeyDown={handleKeyDown}
     >
-      {/* Poster */}
       <div style={{ position: 'relative' }}>
-        <img
-          src={entry.poster || entry.backdrop}
-          alt={entry.title}
-          style={{ width: '100%', aspectRatio: '2/3', objectFit: 'cover', display: 'block' }}
-          loading="lazy"
-        />
-        {/* Episode badge */}
-        {entry.type === 'tv' && entry.season && (
-          <div style={{
-            position: 'absolute', top: 8, left: 8, padding: '3px 8px',
-            borderRadius: 4, fontSize: 10, fontWeight: 700, letterSpacing: 1,
-            background: 'var(--accent-primary)', color: 'white',
-          }}>
-            S{entry.season} E{entry.episode}
+        {src && !imgError ? (
+          <img
+            src={src}
+            alt={entry.title}
+            style={{ width: '100%', aspectRatio: '2/3', objectFit: 'cover', display: 'block' }}
+            loading="lazy"
+            onError={() => setImgError(true)}
+          />
+        ) : (
+          <div className="poster-fallback" style={{ aspectRatio: '2/3' }}>
+            {entry.type === 'tv' ? <Tv size={28} /> : <Film size={28} />}
+            <span className="poster-fallback-title">{entry.title}</span>
           </div>
         )}
-        {/* Play overlay */}
-        <div style={{
-          position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
-          background: 'rgba(0,0,0,0.4)', opacity: 0, transition: 'opacity 0.2s',
-        }} className="history-play-overlay">
+
+        {entry.type === 'tv' && entry.season && (
+          <div className="card-episode-badge">
+            S{entry.season} E{entry.episode || 1}
+          </div>
+        )}
+
+        <div className="history-play-overlay">
           <div style={{
-            width: 44, height: 44, borderRadius: '50%',
+            width: 46, height: 46, borderRadius: '50%',
             background: 'var(--accent-primary)', display: 'flex',
             alignItems: 'center', justifyContent: 'center',
+            boxShadow: '0 4px 20px var(--accent-shadow)',
           }}>
             <Play size={20} fill="white" color="white" />
           </div>
         </div>
-        {/* Remove button */}
-        <div
-          onClick={e => { e.stopPropagation(); onRemove(); }}
-          style={{
-            position: 'absolute', top: 8, right: 8, width: 24, height: 24,
-            borderRadius: '50%', background: 'rgba(0,0,0,0.7)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            cursor: 'pointer', opacity: 0, transition: 'opacity 0.2s',
-          }}
+
+        <button
+          type="button"
           className="history-remove-btn"
+          aria-label={`Remove ${entry.title} from history`}
+          onClick={e => { e.stopPropagation(); onRemove(); }}
         >
-          <X size={12} color="white" />
-        </div>
+          <X size={14} />
+        </button>
       </div>
-      {/* Info */}
+
       <div style={{ padding: '10px 10px 12px' }}>
-        <div style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {entry.title}
         </div>
-        <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 4 }}>
-          <Clock size={10} />
+        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 4 }}>
+          <Clock size={11} />
           {timeAgo(entry.watchedAt)}
         </div>
       </div>
@@ -102,17 +107,17 @@ const TABS = [
 
 export default function MyListView() {
   const {
-    allTitles, myList, setCurrentView,
+    allTitles, myListItems, setCurrentView,
     watchHistory, removeFromHistory, clearHistory, playTitle,
   } = useContext(AppContext);
   const [activeTab, setActiveTab] = useState('mylist');
 
-  const listItems = allTitles.filter(t => myList.includes(t.id));
+  const listItems = myListItems || [];
 
   // Continue watching: dedupe by ID (most recent entry per title)
   const continueItems = [];
   const seenIds = new Set();
-  for (const h of watchHistory) {
+  for (const h of (watchHistory || [])) {
     if (!seenIds.has(h.id)) {
       seenIds.add(h.id);
       continueItems.push(h);
@@ -120,38 +125,66 @@ export default function MyListView() {
   }
 
   const handleResume = (entry) => {
-    // Build a minimal item object to pass to playTitle
     const item = allTitles.find(t => (t.tmdbId || t.id) === entry.id) || {
-      id: entry.id, tmdbId: entry.id, type: entry.type, title: entry.title,
-      poster: entry.poster, backdrop: entry.backdrop,
+      id: entry.id,
+      tmdbId: entry.id,
+      type: entry.type,
+      title: entry.title,
+      poster: entry.poster,
+      backdrop: entry.backdrop,
     };
     playTitle(item, entry.season || 1, entry.episode || 1);
   };
 
+  const handleClearAll = () => {
+    if (window.confirm('Clear your entire watch history?')) {
+      clearHistory();
+    }
+  };
+
   return (
-    <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }} transition={{ duration: 0.4 }} style={{ paddingTop: 100 }}>
-      <h1 className="font-display" style={{ fontSize: 32, padding: '0 clamp(24px,5vw,80px)', marginBottom: 8 }}>My List</h1>
+    <motion.div
+      className="page-shell"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.3 }}
+    >
+      <h1 className="font-display" style={{ fontSize: 'clamp(28px, 4vw, 38px)', padding: '0 var(--page-pad)', marginBottom: 10, letterSpacing: 1.5 }}>
+        My List
+      </h1>
 
       {/* Tab bar */}
-      <div style={{
-        display: 'flex', gap: 0, padding: '0 clamp(24px,5vw,80px)',
-        borderBottom: '1px solid rgba(255,255,255,0.08)', marginBottom: 24,
-        overflowX: 'auto',
-      }} className="no-scrollbar">
+      <div
+        role="tablist"
+        aria-label="My List sections"
+        className="no-scrollbar"
+        style={{
+          display: 'flex', gap: 4, padding: '0 var(--page-pad)',
+          borderBottom: '1px solid var(--border-subtle)', marginBottom: 24,
+          overflowX: 'auto',
+        }}
+      >
         {TABS.map(tab => {
           const Icon = tab.icon;
           const active = activeTab === tab.key;
-          const count = tab.key === 'mylist' ? listItems.length
-            : tab.key === 'continue' ? continueItems.length
-            : watchHistory.length;
+          const count = tab.key === 'mylist'
+            ? listItems.length
+            : tab.key === 'continue'
+              ? continueItems.length
+              : watchHistory.length;
           return (
-            <div
+            <button
               key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setActiveTab(tab.key)}
               style={{
-                padding: '14px 20px', cursor: 'pointer', position: 'relative',
-                display: 'flex', alignItems: 'center', gap: 8,
-                color: active ? 'white' : 'var(--text-muted)',
+                padding: '14px 18px', minHeight: 46, cursor: 'pointer', position: 'relative',
+                display: 'inline-flex', alignItems: 'center', gap: 8,
+                color: active ? 'white' : 'var(--text-secondary)',
+                background: 'none', border: 'none',
                 fontSize: 14, fontWeight: active ? 600 : 400,
                 transition: 'color 0.2s', whiteSpace: 'nowrap', flexShrink: 0,
               }}
@@ -160,18 +193,23 @@ export default function MyListView() {
               {tab.label}
               {count > 0 && (
                 <span style={{
-                  fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 10,
+                  fontSize: 11, fontWeight: 700, padding: '1px 7px', borderRadius: 999,
                   background: active ? 'var(--accent-primary)' : 'rgba(255,255,255,0.1)',
-                  color: 'white', minWidth: 18, textAlign: 'center',
-                }}>{count}</span>
+                  color: 'white', minWidth: 20, textAlign: 'center',
+                }}>
+                  {count}
+                </span>
               )}
               {active && (
-                <motion.div layoutId="mylist-tab-indicator" style={{
-                  position: 'absolute', bottom: -1, left: 0, right: 0,
-                  height: 2, background: 'var(--accent-primary)', borderRadius: 1,
-                }} />
+                <motion.div
+                  layoutId="mylist-tab-indicator"
+                  style={{
+                    position: 'absolute', bottom: -1, left: 0, right: 0,
+                    height: 2, background: 'var(--accent-primary)', borderRadius: 2,
+                  }}
+                />
               )}
-            </div>
+            </button>
           );
         })}
       </div>
@@ -184,21 +222,15 @@ export default function MyListView() {
               <div className="empty-state">
                 <Film size={48} className="empty-icon" />
                 <div className="empty-title">Your list is empty</div>
-                <div className="empty-sub">Add movies and shows to your list to watch them later</div>
-                <button onClick={() => setCurrentView('home')} style={{
-                  padding: '10px 28px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.15)',
-                  background: 'rgba(255,255,255,0.06)', color: 'white', cursor: 'pointer',
-                  fontFamily: 'Bebas Neue', fontSize: 15, letterSpacing: 2, transition: 'all 0.2s',
-                  display: 'flex', alignItems: 'center', gap: 8,
-                }} onMouseEnter={e => { e.currentTarget.style.background = 'var(--accent-primary)'; e.currentTarget.style.borderColor = 'var(--accent-primary)'; }}
-                   onMouseLeave={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; e.currentTarget.style.borderColor = 'rgba(255,255,255,0.15)'; }}>
-                  <Film size={14} /> BROWSE CONTENT
+                <div className="empty-sub">Add movies and shows from anywhere — including Search — to watch them later.</div>
+                <button type="button" className="btn-play" onClick={() => setCurrentView('home')}>
+                  <Film size={16} /> BROWSE CONTENT
                 </button>
               </div>
             ) : (
               <div className="browse-grid">
                 {listItems.map((item, i) => (
-                  <div key={item.id} className="card-animate" style={{ animationDelay: `${Math.min(i * 30, 400)}ms` }}>
+                  <div key={item.id} className="card-animate" style={{ animationDelay: `${Math.min(i * 25, 320)}ms` }}>
                     <TitleCard item={item} />
                   </div>
                 ))}
@@ -214,21 +246,15 @@ export default function MyListView() {
               <div className="empty-state">
                 <Play size={48} className="empty-icon" />
                 <div className="empty-title">Nothing here yet</div>
-                <div className="empty-sub">Start watching something and it will appear here for easy resuming</div>
-                <button onClick={() => setCurrentView('home')} style={{
-                  padding: '10px 28px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.15)',
-                  background: 'rgba(255,255,255,0.06)', color: 'white', cursor: 'pointer',
-                  fontFamily: 'Bebas Neue', fontSize: 15, letterSpacing: 2, transition: 'all 0.2s',
-                  display: 'flex', alignItems: 'center', gap: 8,
-                }} onMouseEnter={e => { e.currentTarget.style.background = 'var(--accent-primary)'; e.currentTarget.style.borderColor = 'var(--accent-primary)'; }}
-                   onMouseLeave={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; e.currentTarget.style.borderColor = 'rgba(255,255,255,0.15)'; }}>
-                  <Play size={14} /> START WATCHING
+                <div className="empty-sub">Start watching something and it will appear here so you can resume right where you left off.</div>
+                <button type="button" className="btn-play" onClick={() => setCurrentView('home')}>
+                  <Play size={16} fill="white" /> START WATCHING
                 </button>
               </div>
             ) : (
               <div className="browse-grid">
                 <AnimatePresence>
-                  {continueItems.map((entry, i) => (
+                  {continueItems.map(entry => (
                     <HistoryCard
                       key={`${entry.id}-${entry.season}-${entry.episode}`}
                       entry={entry}
@@ -249,39 +275,31 @@ export default function MyListView() {
               <div className="empty-state">
                 <History size={48} className="empty-icon" />
                 <div className="empty-title">No watch history</div>
-                <div className="empty-sub">Your viewing history will be recorded here</div>
-                <button onClick={() => setCurrentView('home')} style={{
-                  padding: '10px 28px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.15)',
-                  background: 'rgba(255,255,255,0.06)', color: 'white', cursor: 'pointer',
-                  fontFamily: 'Bebas Neue', fontSize: 15, letterSpacing: 2, transition: 'all 0.2s',
-                  display: 'flex', alignItems: 'center', gap: 8,
-                }} onMouseEnter={e => { e.currentTarget.style.background = 'var(--accent-primary)'; e.currentTarget.style.borderColor = 'var(--accent-primary)'; }}
-                   onMouseLeave={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; e.currentTarget.style.borderColor = 'rgba(255,255,255,0.15)'; }}>
-                  <Film size={14} /> BROWSE CONTENT
+                <div className="empty-sub">Your recently watched movies and episodes will appear here.</div>
+                <button type="button" className="btn-play" onClick={() => setCurrentView('home')}>
+                  <Film size={16} /> BROWSE CONTENT
                 </button>
               </div>
             ) : (
               <>
-                {/* Clear all button */}
-                <div style={{ padding: '0 clamp(24px,5vw,80px)', marginBottom: 16, display: 'flex', justifyContent: 'flex-end' }}>
+                <div style={{ padding: '0 var(--page-pad)', marginBottom: 16, display: 'flex', justifyContent: 'flex-end' }}>
                   <button
-                    onClick={clearHistory}
+                    type="button"
+                    onClick={handleClearAll}
                     style={{
-                      display: 'flex', alignItems: 'center', gap: 6,
-                      padding: '8px 16px', borderRadius: 6, border: '1px solid rgba(229,9,20,0.3)',
-                      background: 'rgba(229,9,20,0.08)', color: 'var(--accent-primary)',
-                      fontFamily: 'DM Sans', fontSize: 12, fontWeight: 500, cursor: 'pointer',
-                      transition: 'all 0.2s',
+                      display: 'inline-flex', alignItems: 'center', gap: 6,
+                      padding: '9px 16px', minHeight: 40, borderRadius: 6,
+                      border: '1px solid var(--accent-border)',
+                      background: 'var(--accent-soft)', color: 'var(--accent-primary)',
+                      fontSize: 13, fontWeight: 500, cursor: 'pointer', transition: 'all 0.2s',
                     }}
-                    onMouseEnter={e => { e.currentTarget.style.background = 'var(--accent-primary)'; e.currentTarget.style.color = 'white'; }}
-                    onMouseLeave={e => { e.currentTarget.style.background = 'rgba(229,9,20,0.08)'; e.currentTarget.style.color = 'var(--accent-primary)'; }}
                   >
                     <Trash2 size={14} /> Clear All History
                   </button>
                 </div>
                 <div className="browse-grid">
                   <AnimatePresence>
-                    {watchHistory.map((entry, i) => (
+                    {watchHistory.map(entry => (
                       <HistoryCard
                         key={`${entry.id}-${entry.season}-${entry.episode}-${entry.watchedAt}`}
                         entry={entry}

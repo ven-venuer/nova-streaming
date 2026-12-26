@@ -178,28 +178,67 @@ export async function fetchMovieDetails(id) {
   return norm;
 }
 
+export function isEpisodeAired(airDate) {
+  if (!airDate) return true;
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  return String(airDate) <= today;
+}
+
+export function filterAiredEpisodes(episodes) {
+  if (!Array.isArray(episodes) || episodes.length === 0) return [];
+  const aired = episodes.filter(ep => isEpisodeAired(ep.airDate));
+  return aired.length > 0 ? aired : episodes;
+}
+
 export async function fetchTVDetails(id) {
   const data = await get(`/tv/${id}?language=en-US&append_to_response=credits`);
   const norm = normalize(data, 'tv');
   norm.genreNames = (data.genres || []).map(g => g.name);
   norm.director = (data.created_by || []).map(c => c.name).join(', ') || '';
   norm.cast = (data.credits?.cast || []).slice(0, 6).map(c => c.name);
-  norm.seasons = data.number_of_seasons;
-  norm.episodes = data.number_of_episodes;
-  norm.seasonsData = (data.seasons || []).filter(s => s.season_number > 0);
+  const rawSeasons = (data.seasons || [])
+    .filter(s => s.season_number > 0)
+    .sort((a, b) => a.season_number - b.season_number);
+  const realSeasons = rawSeasons.filter(s => (s.episode_count || 0) > 0);
+  norm.seasonsData = realSeasons.length > 0 ? realSeasons : rawSeasons;
+  norm.seasons = norm.seasonsData.length || data.number_of_seasons || 1;
+  norm.episodes = data.number_of_episodes || null;
+  norm.status = data.status || '';
   return norm;
 }
 
-export async function fetchTVSeasonEpisodes(tvId, seasonNumber) {
+export async function fetchTVSeasonEpisodes(tvId, seasonNumber, { onlyAired = false } = {}) {
   const data = await get(`/tv/${tvId}/season/${seasonNumber}?language=en-US`);
-  return (data.episodes || []).map(ep => ({
-    num: ep.episode_number,
-    title: ep.name,
-    dur: ep.runtime ? `${ep.runtime}m` : '—',
-    desc: ep.overview || '',
-    thumb: img(ep.still_path, 'w300'),
-    airDate: ep.air_date,
-  }));
+  const mapped = (data.episodes || [])
+    .filter(ep => (ep.episode_number || 0) > 0)
+    .sort((a, b) => a.episode_number - b.episode_number)
+    .map(ep => ({
+      num: ep.episode_number,
+      seasonNumber: ep.season_number ?? Number(seasonNumber),
+      title: ep.name || `Episode ${ep.episode_number}`,
+      dur: ep.runtime ? `${ep.runtime}m` : '—',
+      runtime: ep.runtime || null,
+      desc: ep.overview || '',
+      thumb: img(ep.still_path, 'w300'),
+      airDate: ep.air_date || null,
+      isUnaired: !isEpisodeAired(ep.air_date),
+    }));
+  return onlyAired ? filterAiredEpisodes(mapped) : mapped;
+}
+
+export async function fetchRecommendations(id, type = 'movie') {
+  const mediaType = type === 'tv' ? 'tv' : 'movie';
+  try {
+    const data = await get(`/${mediaType}/${id}/recommendations?language=en-US&page=1`);
+    if (data.results && data.results.length > 0) {
+      return data.results.slice(0, 12).map(item => normalize(item, mediaType));
+    }
+    const similar = await get(`/${mediaType}/${id}/similar?language=en-US&page=1`);
+    return (similar.results || []).slice(0, 12).map(item => normalize(item, mediaType));
+  } catch {
+    return [];
+  }
 }
 
 export async function searchMulti(query, includeAdult = false) {

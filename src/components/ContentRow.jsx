@@ -1,47 +1,167 @@
-import React, { useContext, useRef, useState, memo, useCallback } from 'react';
+import React, { useContext, useRef, useState, useEffect, memo, useCallback } from 'react';
 import { motion } from 'framer-motion';
-import { Play, Plus, ThumbsUp, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Play, Plus, Check, ThumbsUp, ChevronDown, ChevronLeft, ChevronRight, Film, Tv } from 'lucide-react';
 import { AppContext } from '../App.jsx';
 
 const TitleCard = memo(function TitleCard({ item, landscape }) {
-  const { setSelectedTitle, playTitle, toggleMyList, myList } = useContext(AppContext);
-  const inList = myList.includes(item.id);
-  const [liked, setLiked] = useState(false);
-  const scoreColor = item.score >= 8.5 ? 'var(--accent-gold)' : item.score >= 7 ? '#46d369' : 'var(--text-muted)';
-  const imgSrc = landscape ? (item.thumbnail || item.backdrop) : (item.poster || item.thumbnail);
+  const { setSelectedTitle, playTitle, toggleMyList, myList, reactions, toggleReaction } = useContext(AppContext);
+  const id = item.tmdbId || item.id;
+  const inList = myList.includes(id);
+  const liked = reactions?.[id] === 'like';
+  const [imgError, setImgError] = useState(false);
 
-  if (!imgSrc) return null;
+  const scoreColor = item.score >= 8.5 ? 'var(--accent-gold)' : item.score >= 7 ? 'var(--accent-green)' : 'var(--text-muted)';
+  const imgSrc = landscape ? (item.thumbnail || item.backdrop || item.poster) : (item.poster || item.thumbnail || item.backdrop);
+  const hasEpisodeResume = item.type === 'tv' && item._season && item._episode;
+
+  const handlePlay = (e) => {
+    e.stopPropagation();
+    playTitle(item, item._season || 1, item._episode || 1);
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      setSelectedTitle(item);
+    }
+  };
 
   return (
-    <div className={`title-card ${landscape ? 'landscape' : 'poster'}`} onClick={() => setSelectedTitle(item)}>
-      <img src={imgSrc} alt={item.title} loading="lazy" decoding="async" />
+    <div
+      className={`title-card ${landscape ? 'landscape' : 'poster'}`}
+      role="button"
+      tabIndex={0}
+      aria-label={`${item.title}${hasEpisodeResume ? `, Season ${item._season} Episode ${item._episode}` : ''}`}
+      onClick={() => setSelectedTitle(item)}
+      onKeyDown={handleKeyDown}
+    >
+      {imgSrc && !imgError ? (
+        <img
+          src={imgSrc}
+          alt={item.title}
+          loading="lazy"
+          decoding="async"
+          onError={() => setImgError(true)}
+        />
+      ) : (
+        <div className="poster-fallback">
+          {item.type === 'tv' ? <Tv size={28} /> : <Film size={28} />}
+          <span className="poster-fallback-title">{item.title}</span>
+        </div>
+      )}
+
+      {hasEpisodeResume && (
+        <div className="card-episode-badge">S{item._season} E{item._episode}</div>
+      )}
+
+      {!hasEpisodeResume && item.score > 0 && (
+        <div className="card-score-badge">★ {item.score}</div>
+      )}
+
       <div className="card-gradient" />
       <div className="card-title">{item.title}</div>
+
       <div className="card-hover-info">
-        <div className="hover-match">{item.matchScore}% Match</div>
+        {item.matchScore > 0 && <div className="hover-match">{item.matchScore}% Match</div>}
         <div className="hover-title">{item.title}</div>
         <div className="hover-meta">
-          <span style={{ color: scoreColor }}>★ {item.score}</span> · {item.year} · {item.type === 'tv' ? 'TV' : 'Movie'}
+          {item.score > 0 && <><span style={{ color: scoreColor }}>★ {item.score}</span> · </>}
+          {item.year ? `${item.year} · ` : ''}
+          {hasEpisodeResume ? `S${item._season} E${item._episode}` : (item.type === 'tv' ? 'TV' : 'Movie')}
         </div>
         <div className="hover-actions">
-          <button className="hover-action-btn play" onClick={e => { e.stopPropagation(); playTitle(item); }}><Play size={14} fill="white" /></button>
-          <button className="hover-action-btn" onClick={e => { e.stopPropagation(); toggleMyList(item.id); }} style={inList ? { background: 'var(--accent-primary)', borderColor: 'var(--accent-primary)' } : {}}>
-            <Plus size={14} style={inList ? { transform: 'rotate(45deg)' } : {}} />
+          <button
+            type="button"
+            className="hover-action-btn play"
+            aria-label={`Play ${item.title}`}
+            onClick={handlePlay}
+          >
+            <Play size={14} fill="white" />
           </button>
-          <button className="hover-action-btn" onClick={e => { e.stopPropagation(); setLiked(!liked); }} style={liked ? { background: '#46d369', borderColor: '#46d369' } : {}}><ThumbsUp size={14} /></button>
-          <button className="hover-action-btn" onClick={e => { e.stopPropagation(); setSelectedTitle(item); }}><ChevronDown size={14} /></button>
+          <button
+            type="button"
+            className={`hover-action-btn ${inList ? 'active-accent' : ''}`}
+            aria-label={inList ? `Remove ${item.title} from My List` : `Add ${item.title} to My List`}
+            onClick={e => { e.stopPropagation(); toggleMyList(item); }}
+          >
+            {inList ? <Check size={14} /> : <Plus size={14} />}
+          </button>
+          <button
+            type="button"
+            className={`hover-action-btn ${liked ? 'active-green' : ''}`}
+            aria-label={liked ? `Unlike ${item.title}` : `Like ${item.title}`}
+            onClick={e => { e.stopPropagation(); toggleReaction(id, 'like'); }}
+          >
+            <ThumbsUp size={14} />
+          </button>
+          <button
+            type="button"
+            className="hover-action-btn"
+            aria-label={`More info about ${item.title}`}
+            onClick={e => { e.stopPropagation(); setSelectedTitle(item); }}
+          >
+            <ChevronDown size={14} />
+          </button>
         </div>
-        <div style={{ marginTop: 6 }}>{(item.genreNames || item.genre || []).slice(0,2).map(g => <span key={g} className="genre-pill">{g}</span>)}</div>
+        <div style={{ marginTop: 4 }}>
+          {(item.genreNames?.length ? item.genreNames : (item.genre || [])).slice(0, 2).map(g => (
+            <span key={g} className="genre-pill">{g}</span>
+          ))}
+        </div>
       </div>
     </div>
   );
 });
 
-const ContentRow = memo(function ContentRow({ title, items, icon, landscape, category, targetView }) {
+const SkeletonRow = memo(function SkeletonRow({ landscape = false, count = 8 }) {
+  return (
+    <div className="content-row" aria-hidden="true">
+      <div className="row-header">
+        <div className="skeleton" style={{ width: 180, height: 24 }} />
+      </div>
+      <div className="row-scroll-container no-scrollbar">
+        {Array.from({ length: count }).map((_, i) => (
+          <div key={i} className={`skeleton skeleton-card ${landscape ? 'landscape' : ''}`} />
+        ))}
+      </div>
+    </div>
+  );
+});
+
+const ContentRow = memo(function ContentRow({ title, items, icon, landscape, category, targetView, hideSeeAll }) {
   const { setCurrentView } = useContext(AppContext);
   const ref = useRef(null);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
+
+  const updateScrollState = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    setCanLeft(el.scrollLeft > 8);
+    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 8);
+  }, []);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    updateScrollState();
+    el.addEventListener('scroll', updateScrollState, { passive: true });
+    let ro;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateScrollState);
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener('scroll', updateScrollState);
+      if (ro) ro.disconnect();
+    };
+  }, [items, updateScrollState]);
+
   const scroll = useCallback((dir) => {
-    if (ref.current) ref.current.scrollBy({ left: dir * 600, behavior: 'smooth' });
+    const el = ref.current;
+    if (!el) return;
+    const distance = Math.max(320, Math.floor(el.clientWidth * 0.78));
+    el.scrollBy({ left: dir * distance, behavior: 'smooth' });
   }, []);
 
   if (!items || items.length === 0) return null;
@@ -54,23 +174,54 @@ const ContentRow = memo(function ContentRow({ title, items, icon, landscape, cat
   };
 
   return (
-    <motion.div className="content-row" initial={{ opacity: 0, y: 30 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, margin: '-50px' }} transition={{ duration: 0.5 }}>
+    <motion.section
+      className="content-row"
+      aria-label={title}
+      initial={{ opacity: 0, y: 24 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, margin: '-40px' }}
+      transition={{ duration: 0.4 }}
+    >
       <div className="row-header">
-        <div className="row-title">{icon} {title}</div>
-        <div className="row-see-all" onClick={handleSeeAll}>See All →</div>
+        <h2 className="row-title">{icon} {title}</h2>
+        {!hideSeeAll && (
+          <button type="button" className="row-see-all" onClick={handleSeeAll}>
+            See All →
+          </button>
+        )}
       </div>
-      <button className="row-arrow left" onClick={() => scroll(-1)}><ChevronLeft size={24} /></button>
-      <div className="row-scroll-container no-scrollbar" ref={ref}>
-        {items.map((item, i) => (
-          <div key={item.id + '-' + i} className="card-animate" style={{ animationDelay: `${Math.min(i * 30, 300)}ms` }}>
-            <TitleCard item={item} landscape={landscape} />
-          </div>
-        ))}
+      <div className="row-carousel-wrap">
+        {canLeft && (
+          <button
+            type="button"
+            className="row-arrow left"
+            aria-label={`Scroll ${title} left`}
+            onClick={() => scroll(-1)}
+          >
+            <ChevronLeft size={24} />
+          </button>
+        )}
+        <div className="row-scroll-container no-scrollbar" ref={ref}>
+          {items.map((item, i) => (
+            <div key={`${item.id}-${i}`} className="card-animate" style={{ animationDelay: `${Math.min(i * 25, 250)}ms` }}>
+              <TitleCard item={item} landscape={landscape} />
+            </div>
+          ))}
+        </div>
+        {canRight && (
+          <button
+            type="button"
+            className="row-arrow right"
+            aria-label={`Scroll ${title} right`}
+            onClick={() => scroll(1)}
+          >
+            <ChevronRight size={24} />
+          </button>
+        )}
       </div>
-      <button className="row-arrow right" onClick={() => scroll(1)}><ChevronRight size={24} /></button>
-    </motion.div>
+    </motion.section>
   );
 });
 
 export default ContentRow;
-export { TitleCard };
+export { TitleCard, SkeletonRow };
