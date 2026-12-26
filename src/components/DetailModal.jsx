@@ -1,8 +1,8 @@
 import React, { useContext, useState, useEffect, useMemo, useRef } from 'react';
 import { motion } from 'framer-motion';
-import { X, Play, Plus, Check, ThumbsUp, ThumbsDown, Film, Tv, Calendar } from 'lucide-react';
+import { X, Play, Plus, Check, ThumbsUp, ThumbsDown, Film, Tv, Calendar, Clapperboard } from 'lucide-react';
 import { AppContext } from '../App.jsx';
-import { fetchMovieDetails, fetchTVDetails, fetchTVSeasonEpisodes, fetchRecommendations } from '../tmdb.js';
+import { fetchMovieDetails, fetchTVDetails, fetchTVSeasonEpisodes, fetchRecommendations, fetchTrailer } from '../tmdb.js';
 
 function isUnaired(airDate) {
   if (!airDate) return false;
@@ -30,6 +30,8 @@ export default function DetailModal({ item: propItem }) {
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [loadingDetails, setLoadingDetails] = useState(true);
   const [heroImgError, setHeroImgError] = useState(false);
+  const [trailer, setTrailer] = useState(null);
+  const [showTrailer, setShowTrailer] = useState(false);
 
   const panelRef = useRef(null);
   const closeBtnRef = useRef(null);
@@ -78,9 +80,15 @@ export default function DetailModal({ item: propItem }) {
     setEpisodes([]);
     setTmdbRecs([]);
     setHeroImgError(false);
+    setTrailer(null);
+    setShowTrailer(false);
     setTab('overview');
     setSelectedSeason(resumeEntry?.season || 1);
     if (panelRef.current) panelRef.current.scrollTop = 0;
+
+    fetchTrailer(itemId, item.type).then(t => {
+      if (!cancelled) setTrailer(t);
+    }).catch(() => {});
 
     const fetcher = item.type === 'tv' ? fetchTVDetails : fetchMovieDetails;
     fetcher(itemId)
@@ -200,49 +208,79 @@ export default function DetailModal({ item: propItem }) {
         transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
       >
         <div className="modal-hero">
-          {heroImage && (
-            <img
-              src={heroImage}
-              alt={d.title}
-              onError={() => setHeroImgError(true)}
+          {showTrailer && trailer?.key ? (
+            <iframe
+              src={`https://www.youtube.com/embed/${trailer.key}?autoplay=1&rel=0&modestbranding=1`}
+              title={trailer.name}
+              allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+              allowFullScreen
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                border: 'none',
+                zIndex: 4,
+                background: '#000',
+              }}
             />
-          )}
-          <div className="modal-hero-overlay" />
-          <div className="modal-hero-content">
-            <h2 className="modal-title">{d.title}</h2>
-            <div className="modal-meta">
-              {d.score > 0 && <span style={{ color: scoreColor }}>★ {d.score}</span>}
-              {d.year && <span>{d.year}</span>}
-              {d.type === 'tv' && validSeasons.length > 0 && (
-                <span>{validSeasons.length} Season{validSeasons.length > 1 ? 's' : ''}</span>
+          ) : (
+            <>
+              {heroImage && (
+                <img
+                  src={heroImage}
+                  alt={d.title}
+                  onError={() => setHeroImgError(true)}
+                />
               )}
-              {d.runtime && <span>{d.runtime}m</span>}
-              {d.rating && <span className="rating-badge">{d.rating}</span>}
-            </div>
-            <div className="modal-buttons">
-              <button
-                type="button"
-                className="btn-play"
-                style={{ padding: '10px 26px', fontSize: 15, minHeight: 42 }}
-                onClick={() => {
-                  playTitle(d, playSeason, playEpisode);
-                  setSelectedTitle(null);
-                }}
-              >
-                <Play size={16} fill="white" />
-                {resumeEntry ? `RESUME S${resumeEntry.season} E${resumeEntry.episode}` : 'PLAY'}
-              </button>
+              <div className="modal-hero-overlay" />
+              <div className="modal-hero-content">
+                <h2 className="modal-title">{d.title}</h2>
+                <div className="modal-meta">
+                  {d.score > 0 && <span style={{ color: scoreColor }}>★ {d.score}</span>}
+                  {d.year && <span>{d.year}</span>}
+                  {d.type === 'tv' && validSeasons.length > 0 && (
+                    <span>{validSeasons.length} Season{validSeasons.length > 1 ? 's' : ''}</span>
+                  )}
+                  {d.runtime && <span>{d.runtime}m</span>}
+                  {d.rating && <span className="rating-badge">{d.rating}</span>}
+                </div>
+                <div className="modal-buttons">
+                  <button
+                    type="button"
+                    className="btn-play"
+                    style={{ padding: '10px 26px', fontSize: 15, minHeight: 42 }}
+                    onClick={() => {
+                      playTitle(d, playSeason, playEpisode);
+                      setSelectedTitle(null);
+                    }}
+                  >
+                    <Play size={16} fill="white" />
+                    {resumeEntry ? `RESUME S${resumeEntry.season} E${resumeEntry.episode}` : 'PLAY'}
+                  </button>
 
-              <button
-                type="button"
-                className={`hover-action-btn ${inList ? 'active-accent' : ''}`}
-                style={{ width: 42, height: 42 }}
-                aria-label={inList ? 'Remove from My List' : 'Add to My List'}
-                title={inList ? 'In My List' : 'Add to My List'}
-                onClick={() => toggleMyList(d)}
-              >
-                {inList ? <Check size={18} /> : <Plus size={18} />}
-              </button>
+                  {trailer?.key && (
+                    <button
+                      type="button"
+                      className="btn-info"
+                      style={{ padding: '10px 18px', fontSize: 14, minHeight: 42 }}
+                      onClick={() => setShowTrailer(true)}
+                    >
+                      <Clapperboard size={16} />
+                      TRAILER
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className={`hover-action-btn ${inList ? 'active-accent' : ''}`}
+                    style={{ width: 42, height: 42 }}
+                    aria-label={inList ? 'Remove from My List' : 'Add to My List'}
+                    title={inList ? 'In My List' : 'Add to My List'}
+                    onClick={() => toggleMyList(d)}
+                  >
+                    {inList ? <Check size={18} /> : <Plus size={18} />}
+                  </button>
 
               <button
                 type="button"
@@ -269,13 +307,16 @@ export default function DetailModal({ item: propItem }) {
               </button>
             </div>
           </div>
+            </>
+          )}
 
           <button
             ref={closeBtnRef}
             type="button"
             className="modal-close"
-            aria-label="Close modal"
-            onClick={() => setSelectedTitle(null)}
+            style={{ zIndex: 10 }}
+            aria-label={showTrailer ? 'Close trailer' : 'Close modal'}
+            onClick={() => (showTrailer ? setShowTrailer(false) : setSelectedTitle(null))}
           >
             <X size={18} />
           </button>

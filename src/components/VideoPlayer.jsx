@@ -2,7 +2,7 @@ import React, { useContext, useEffect, useRef, useState, useCallback, useMemo } 
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft, X, ChevronLeft, ChevronRight,
-  ListVideo, Server, Check, Play, Film,
+  ListVideo, Server, Check, Play, Film, RefreshCw,
 } from 'lucide-react';
 import { AppContext } from '../App.jsx';
 import {
@@ -516,15 +516,38 @@ export default function VideoPlayer() {
     ? (novaControlsVisible || topBarPinned || topBarHoverRef.current || topBarFocusRef.current)
     : (showTopBar || topBarPinned);
 
+  const [switchNotice, setSwitchNotice] = useState(null);
+  const noticeTimerRef = useRef(null);
+
+  const showSwitchNotice = useCallback((msg) => {
+    setSwitchNotice(msg);
+    clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setSwitchNotice(null), 2800);
+  }, []);
+
+  useEffect(() => () => clearTimeout(noticeTimerRef.current), []);
+
   const fallbackToNext = useCallback((failedProviderId) => {
     triedRef.current = new Set([...triedRef.current, failedProviderId]);
     const nextProvider = PROVIDERS.find(p => !triedRef.current.has(p.id));
     if (nextProvider) {
       setProvider(nextProvider.id);
+      showSwitchNotice(`Switched to ${nextProvider.name.replace(/\s*\(.*?\)\s*/g, '').trim()}`);
     } else {
       setAllFailed(true);
     }
-  }, []);
+  }, [showSwitchNotice]);
+
+  const cycleToNextSource = useCallback(() => {
+    const idx = PROVIDERS.findIndex(p => p.id === provider);
+    const nextProvider = PROVIDERS[(idx + 1) % PROVIDERS.length];
+    if (!nextProvider) return;
+    triedRef.current = new Set();
+    setAllFailed(false);
+    setProvider(nextProvider.id);
+    setShowSources(false);
+    showSwitchNotice(`Switched to ${nextProvider.name.replace(/\s*\(.*?\)\s*/g, '').trim()}`);
+  }, [provider, showSwitchNotice]);
 
   const handleManualProviderChange = useCallback((nextProviderId) => {
     triedRef.current = new Set();
@@ -930,8 +953,19 @@ export default function VideoPlayer() {
             </div>
           )}
 
-          {/* Source selector popover */}
-          <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+          {/* Source selector + quick Next Source switch */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              aria-label="Try next source"
+              title="Not working? Switch to next source"
+              className="nova-player-btn nova-player-top-btn"
+              onClick={cycleToNextSource}
+              style={{ padding: 0, width: 38 }}
+            >
+              <RefreshCw size={15} />
+            </button>
+
             <button
               type="button"
               aria-label="Switch video source"
@@ -1477,6 +1511,40 @@ export default function VideoPlayer() {
       {renderTopBar()}
       {renderContent()}
       {renderEpisodeDrawer()}
+      <AnimatePresence>
+        {switchNotice && (
+          <motion.div
+            key="switch-notice"
+            role="status"
+            aria-live="polite"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            transition={{ duration: 0.18 }}
+            style={{
+              position: 'absolute',
+              bottom: 'max(24px, env(safe-area-inset-bottom))',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 40,
+              background: 'rgba(14,14,24,0.92)',
+              backdropFilter: 'blur(14px)',
+              WebkitBackdropFilter: 'blur(14px)',
+              border: '1px solid rgba(255,255,255,0.14)',
+              borderRadius: 999,
+              padding: '8px 16px',
+              fontSize: 13,
+              fontWeight: 500,
+              color: '#ffffff',
+              boxShadow: '0 10px 30px rgba(0,0,0,0.55)',
+              pointerEvents: 'none',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {switchNotice}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 }

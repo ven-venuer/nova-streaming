@@ -184,7 +184,7 @@ export default function Navbar() {
           <div
             className="search-bar"
             style={{
-              width: searchOpen ? 'min(300px, calc(100vw - 120px))' : 0,
+              width: searchOpen ? 'min(240px, calc(100vw - 120px))' : 0,
               opacity: searchOpen ? 1 : 0,
               padding: searchOpen ? '0 10px' : 0,
               borderWidth: searchOpen ? 1 : 0,

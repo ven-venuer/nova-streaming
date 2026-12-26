@@ -241,6 +241,21 @@ export async function fetchRecommendations(id, type = 'movie') {
   }
 }
 
+export async function fetchTrailer(id, type = 'movie') {
+  const mediaType = type === 'tv' ? 'tv' : 'movie';
+  try {
+    const data = await get(`/${mediaType}/${id}/videos?language=en-US`);
+    const videos = (data.results || []).filter(v => v.site === 'YouTube' && v.key);
+    const officialTrailer = videos.find(v => v.type === 'Trailer' && v.official)
+      || videos.find(v => v.type === 'Trailer')
+      || videos.find(v => v.type === 'Teaser')
+      || videos[0];
+    return officialTrailer ? { key: officialTrailer.key, name: officialTrailer.name || 'Official Trailer' } : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function searchMulti(query, includeAdult = false) {
   if (!query || query.trim().length < 2) return [];
   const data = await get(`/search/multi?language=en-US&query=${encodeURIComponent(query)}&page=1&include_adult=${includeAdult}`);
