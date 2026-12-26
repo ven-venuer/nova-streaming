@@ -16,6 +16,7 @@ import {
   fetchGenreMovies, fetchMovieDetails, fetchTVDetails, fetchFilipinoMedia,
   fetchKDrama, fetchAnime,
 } from './tmdb.js';
+import { parsePlaybackDeepLink } from './streaming/urlValidator.js';
 
 export const AppContext = React.createContext();
 
@@ -461,24 +462,21 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // ── Deep linking on mount ──
+  // ── Deep linking on mount (validated) ──
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const playType = params.get('play');
-    const playId = params.get('id');
-    const s = Math.max(1, parseInt(params.get('s'), 10) || 1);
-    const e = Math.max(1, parseInt(params.get('e'), 10) || 1);
+    const deepLink = parsePlaybackDeepLink(window.location.search);
+    if (!deepLink) return;
 
     async function loadDirectLink() {
-      if (playType && playId) {
-        try {
-          const details = playType === 'tv' ? await fetchTVDetails(playId) : await fetchMovieDetails(playId);
-          setPlayerTitle(details);
-          setPlayerSeason(s);
-          setPlayerEpisode(e);
-        } catch (err) {
-          console.error('Failed to load direct link', err);
-        }
+      try {
+        const details = deepLink.type === 'tv'
+          ? await fetchTVDetails(deepLink.id)
+          : await fetchMovieDetails(deepLink.id);
+        setPlayerTitle(details);
+        setPlayerSeason(deepLink.season);
+        setPlayerEpisode(deepLink.episode);
+      } catch (err) {
+        console.error('Failed to load direct link', err);
       }
     }
     loadDirectLink();

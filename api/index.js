@@ -290,6 +290,147 @@ app.get('/api/subtitles', async (req, res) => {
   }
 });
 
+// ── Authorized Streaming Source Resolution (NOVA Native) ──
+function parseAuthorizedCatalog() {
+  const raw = process.env.AUTHORIZED_STREAM_CATALOG_JSON;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function validateServerStreamUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))) {
+      return null;
+    }
+    if (parsed.username || parsed.password) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function detectServerStreamFormat(url, mimeType = '') {
+  const mime = String(mimeType || '').toLowerCase();
+  const lower = String(url || '').toLowerCase();
+  if (mime.includes('mpegurl') || /\.m3u8(\?|$|#)/.test(lower)) return 'hls';
+  if (mime.includes('dash+xml') || /\.mpd(\?|$|#)/.test(lower)) return 'dash';
+  if (mime.includes('mp4') || /\.mp4(\?|$|#)/.test(lower)) return 'mp4';
+  if (mime.includes('webm') || /\.webm(\?|$|#)/.test(lower)) return 'webm';
+  return 'unknown';
+}
+
+app.get('/api/stream-source', async (req, res) => {
+  try {
+    const { tmdbId, type, season, episode } = req.query;
+    const id = typeof tmdbId === 'string' ? tmdbId.trim() : '';
+    const mediaType = type === 'tv' ? 'tv' : type === 'movie' ? 'movie' : null;
+
+    if (!id || !/^(tt\d{5,12}|\d{1,12})$/.test(id)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_MEDIA',
+        error: 'Valid tmdbId (or imdbId) is required.',
+      });
+    }
+    if (!mediaType) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_MEDIA',
+        error: 'type must be "movie" or "tv".',
+      });
+    }
+
+    let sNum = null;
+    let eNum = null;
+    if (mediaType === 'tv') {
+      sNum = Number(season || 1);
+      eNum = Number(episode || 1);
+      if (!Number.isInteger(sNum) || sNum < 1 || !Number.isInteger(eNum) || eNum < 1) {
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_MEDIA',
+          error: 'Valid positive integer season and episode are required for TV.',
+        });
+      }
+    }
+
+    // 1. Check configured authorized catalog map (keyed by "movie:<id>" or "tv:<id>:s<S>:e<E>")
+    const catalog = parseAuthorizedCatalog();
+    if (catalog) {
+      const lookupKey = mediaType === 'tv' ? `tv:${id}:s${sNum}:e${eNum}` : `movie:${id}`;
+      const fallbackKey = `${mediaType}:${id}`;
+      const entry = catalog[lookupKey] || catalog[fallbackKey] || catalog[id];
+      const candidateUrl = typeof entry === 'string' ? entry : entry?.url;
+      const validUrl = validateServerStreamUrl(candidateUrl);
+
+      if (validUrl) {
+        const mimeType = typeof entry === 'object' && entry?.mimeType ? entry.mimeType : '';
+        const format = (typeof entry === 'object' && entry?.format) || detectServerStreamFormat(validUrl, mimeType);
+        return res.json({
+          success: true,
+          provider: 'nova_native',
+          authorized: true,
+          url: validUrl,
+          format,
+          mimeType: mimeType || (format === 'hls' ? 'application/vnd.apple.mpegurl' : ''),
+          subtitles: Array.isArray(entry?.subtitles) ? entry.subtitles : [],
+        });
+      }
+    }
+
+    // 2. Check optional authorized CDN base URL (for self-hosted/licensed HLS assets)
+    const baseUrl = validateServerStreamUrl(process.env.AUTHORIZED_STREAM_BASE_URL || '');
+    if (baseUrl) {
+      const cleanBase = baseUrl.replace(/\/+$/, '');
+      const constructed = mediaType === 'tv'
+        ? `${cleanBase}/tv/${encodeURIComponent(id)}/s${sNum}e${eNum}/master.m3u8`
+        : `${cleanBase}/movie/${encodeURIComponent(id)}/master.m3u8`;
+      return res.json({
+        success: true,
+        provider: 'nova_native',
+        authorized: true,
+        url: constructed,
+        format: 'hls',
+        mimeType: 'application/vnd.apple.mpegurl',
+        subtitles: [],
+      });
+    }
+
+    return res.status(404).json({
+      success: false,
+      code: 'NO_AUTHORIZED_SOURCE',
+      error: 'No authorized direct stream is configured for this title.',
+    });
+  } catch (err) {
+    console.error('Stream source error:', err);
+    return res.status(500).json({
+      success: false,
+      code: 'SERVER_ERROR',
+      error: 'Failed to resolve stream source.',
+    });
+  }
+});
+
+// ── Streaming Source Availability Health Endpoint ──
+app.get('/api/sources/health', (req, res) => {
+  const catalog = parseAuthorizedCatalog();
+  const hasBaseUrl = Boolean(validateServerStreamUrl(process.env.AUTHORIZED_STREAM_BASE_URL || ''));
+  res.json({
+    status: 'ok',
+    authorizedDirectConfigured: Boolean(catalog || hasBaseUrl),
+    catalogEntries: catalog ? Object.keys(catalog).length : 0,
+    subtitlesConfigured: Boolean(process.env.WYZIE_API_KEY),
+    timestamp: Date.now(),
+  });
+});
+
 // Health check
 app.get('/api/health', async (req, res) => {
   try {

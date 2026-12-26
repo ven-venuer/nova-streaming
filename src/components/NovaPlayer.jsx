@@ -6,6 +6,12 @@ import {
   RotateCcw, RotateCw, SkipForward, Check,
 } from 'lucide-react';
 import Hls from 'hls.js';
+import {
+  detectStreamFormat,
+  parseAndValidateUrl,
+  validateDirectStreamUrl,
+} from '../streaming/urlValidator.js';
+import { StreamErrorCode, createStreamError } from '../streaming/providers.js';
 
 const THEME = {
   primary: 'var(--accent-primary, #e50914)',
@@ -16,6 +22,7 @@ const THEME = {
 };
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const LOAD_TIMEOUT_MS = 15000;
 
 function formatTime(seconds) {
   if (!seconds || !isFinite(seconds) || seconds < 0) return '0:00';
@@ -29,13 +36,39 @@ function formatTime(seconds) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function describeMediaError(mediaError) {
+  if (!mediaError) {
+    return createStreamError(StreamErrorCode.MEDIA_ERROR, 'Video playback error.');
+  }
+  switch (mediaError.code) {
+    case 1:
+      return createStreamError(StreamErrorCode.ABORTED, 'Playback was aborted.');
+    case 2:
+      return createStreamError(StreamErrorCode.NETWORK_ERROR, 'Network error while fetching video.');
+    case 3:
+      return createStreamError(StreamErrorCode.MEDIA_ERROR, 'Video decoding failed.');
+    case 4:
+      return createStreamError(StreamErrorCode.UNSUPPORTED_FORMAT, 'Stream format or source is not supported.');
+    default:
+      return createStreamError(StreamErrorCode.MEDIA_ERROR, 'Video playback error.');
+  }
+}
+
 export default function NovaPlayer({
   src,
+  mimeType = '',
+  format: formatProp = '',
   poster: posterProp,
   autoPlay = true,
+  initialTime = 0,
+  initialVolume = 1,
+  initialMuted = false,
+  initialPlaybackRate = 1,
   onTimeUpdate,
   onEnded,
   onError,
+  onReady,
+  onPlaybackStateChange,
   onNextEpisode,
   hasNextEpisode = false,
   isTv = false,
@@ -48,17 +81,33 @@ export default function NovaPlayer({
   const hideTimer = useRef(null);
   const seekFeedbackTimer = useRef(null);
   const hlsRef = useRef(null);
+  const usingHlsJsRef = useRef(false);
   const subBlobRef = useRef(null);
   const subAbortRef = useRef(null);
   const isScrubbingRef = useRef(false);
+  const initialTimeAppliedRef = useRef(false);
+
+  // Stable callback refs so parent re-renders never tear down active playback
+  const onErrorRef = useRef(onError);
+  const onTimeUpdateRef = useRef(onTimeUpdate);
+  const onEndedRef = useRef(onEnded);
+  const onReadyRef = useRef(onReady);
+  const onPlaybackStateChangeRef = useRef(onPlaybackStateChange);
+  const initialTimeRef = useRef(initialTime);
+  onErrorRef.current = onError;
+  onTimeUpdateRef.current = onTimeUpdate;
+  onEndedRef.current = onEnded;
+  onReadyRef.current = onReady;
+  onPlaybackStateChangeRef.current = onPlaybackStateChange;
+  initialTimeRef.current = initialTime;
 
   const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [ended, setEnded] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(1);
-  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(() => Math.max(0, Math.min(1, Number(initialVolume) ?? 1)));
+  const [muted, setMuted] = useState(Boolean(initialMuted));
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
@@ -68,10 +117,19 @@ export default function NovaPlayer({
   const [hoverPos, setHoverPos] = useState(0);
   const [buffered, setBuffered] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [speed, setSpeed] = useState(1);
+  const [speed, setSpeed] = useState(() => (SPEEDS.includes(initialPlaybackRate) ? initialPlaybackRate : 1));
+  const [qualityLevels, setQualityLevels] = useState([]);
+  const [qualityLevel, setQualityLevel] = useState(-1); // -1 = Auto
   const [subtitleTracks, setSubtitleTracks] = useState([]);
   const [subtitleTrack, setSubtitleTrack] = useState(-1);
   const [seekBadge, setSeekBadge] = useState(null);
+
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  const speedRef = useRef(speed);
+  volumeRef.current = volume;
+  mutedRef.current = muted;
+  speedRef.current = speed;
 
   const allSubs = [
     ...subtitleTracks.map((t, i) => ({ id: i, name: t.name, lang: t.lang, source: 'hls' })),
@@ -84,7 +142,8 @@ export default function NovaPlayer({
     })),
   ];
   const hasSubtitles = allSubs.length > 0;
-  const isHls = Boolean(src && src.includes('.m3u8'));
+  const detectedFormat = formatProp || detectStreamFormat(src, mimeType);
+  const isHls = detectedFormat === 'hls';
 
   // Notify parent (VideoPlayer) so top overlay bar stays in sync
   useEffect(() => {
@@ -137,8 +196,8 @@ export default function NovaPlayer({
     setPlaying(false);
     setEnded(true);
     setShowControls(true);
-    onEnded?.();
-  }, [onEnded]);
+    onEndedRef.current?.();
+  }, []);
 
   const onTimeUpdateHandler = useCallback(() => {
     const v = videoRef.current;
@@ -147,8 +206,8 @@ export default function NovaPlayer({
     if (v.duration && isFinite(v.duration)) {
       setDuration(v.duration);
     }
-    onTimeUpdate?.(v.currentTime, v.duration);
-  }, [onTimeUpdate]);
+    onTimeUpdateRef.current?.(v.currentTime, v.duration);
+  }, []);
 
   const onProgress = useCallback(() => {
     const v = videoRef.current;
@@ -163,6 +222,25 @@ export default function NovaPlayer({
     setLoading(false);
     if (v && v.duration && isFinite(v.duration)) {
       setDuration(v.duration);
+    }
+    if (v && !initialTimeAppliedRef.current) {
+      initialTimeAppliedRef.current = true;
+      v.volume = volumeRef.current;
+      v.muted = mutedRef.current;
+      v.playbackRate = speedRef.current;
+      const resumeAt = Number(initialTimeRef.current) || 0;
+      if (resumeAt >= 5) {
+        const maxSeek = v.duration && isFinite(v.duration) ? Math.max(0, v.duration - 3) : resumeAt;
+        const clamped = Math.min(resumeAt, maxSeek);
+        if (clamped >= 5) {
+          try {
+            v.currentTime = clamped;
+            setCurrentTime(clamped);
+          } catch {
+            // Ignore seek failure before range is seekable
+          }
+        }
+      }
     }
   }, []);
 
@@ -237,6 +315,7 @@ export default function NovaPlayer({
     if (!v) return;
     v.muted = !v.muted;
     setMuted(v.muted);
+    onPlaybackStateChangeRef.current?.({ muted: v.muted });
     resetHideTimer();
   }, [resetHideTimer]);
 
@@ -248,6 +327,7 @@ export default function NovaPlayer({
     v.muted = val === 0;
     setVolume(val);
     setMuted(val === 0);
+    onPlaybackStateChangeRef.current?.({ volume: val, muted: val === 0 });
     resetHideTimer();
   }, [resetHideTimer]);
 
@@ -259,6 +339,7 @@ export default function NovaPlayer({
     v.muted = next === 0;
     setVolume(next);
     setMuted(next === 0);
+    onPlaybackStateChangeRef.current?.({ volume: next, muted: next === 0 });
     flashSeekBadge(`${Math.round(next * 100)}%`);
     resetHideTimer();
   }, [flashSeekBadge, resetHideTimer]);
@@ -311,6 +392,17 @@ export default function NovaPlayer({
     if (!v) return;
     v.playbackRate = s;
     setSpeed(s);
+    onPlaybackStateChangeRef.current?.({ playbackRate: s });
+    setShowSettings(false);
+    resetHideTimer();
+  }, [resetHideTimer]);
+
+  const changeQuality = useCallback((levelIndex) => {
+    const hls = hlsRef.current;
+    if (hls) {
+      hls.currentLevel = levelIndex;
+    }
+    setQualityLevel(levelIndex);
     setShowSettings(false);
     resetHideTimer();
   }, [resetHideTimer]);
@@ -349,14 +441,24 @@ export default function NovaPlayer({
       }
     } else if (externalSubtitles[extIdx]) {
       const sub = externalSubtitles[extIdx];
+      const urlCheck = parseAndValidateUrl(sub.url, { allowRelative: true });
+      if (!urlCheck.valid) return;
+
       const controller = new AbortController();
       subAbortRef.current = controller;
 
-      fetch(sub.url, { signal: controller.signal })
-        .then(r => r.text())
-        .then(text => {
+      fetch(urlCheck.url, { signal: controller.signal })
+        .then((r) => {
+          if (!r.ok) throw new Error(`Subtitle HTTP ${r.status}`);
+          return r.text();
+        })
+        .then((text) => {
           if (cancelled || !videoRef.current) return;
-          const vtt = text.trimStart().startsWith('WEBVTT')
+          const trimmed = text.trimStart();
+          if (!trimmed || trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html')) {
+            return;
+          }
+          const vtt = trimmed.startsWith('WEBVTT')
             ? text
             : 'WEBVTT\n\n' + text.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
           const blob = new Blob([vtt], { type: 'text/vtt' });
@@ -370,7 +472,6 @@ export default function NovaPlayer({
           track.dataset.external = 'true';
           track.default = true;
           videoRef.current.appendChild(track);
-          // Explicitly activate the newly added TextTrack
           if (track.track) {
             track.track.mode = 'showing';
           }
@@ -451,10 +552,21 @@ export default function NovaPlayer({
     const video = videoRef.current;
     if (!video || !src) return;
 
+    const urlCheck = validateDirectStreamUrl(src, { mimeType, allowRelative: true });
+    if (!urlCheck.valid) {
+      setLoading(false);
+      onErrorRef.current?.(createStreamError(StreamErrorCode.INVALID_URL, urlCheck.error || 'Invalid stream URL.'));
+      return;
+    }
+
     let hls = null;
     let disposed = false;
     let networkRetries = 0;
     let mediaRetries = 0;
+    let settled = false;
+
+    usingHlsJsRef.current = false;
+    initialTimeAppliedRef.current = false;
 
     setLoading(true);
     setReady(false);
@@ -462,13 +574,30 @@ export default function NovaPlayer({
     setCurrentTime(0);
     setDuration(0);
     setBuffered(0);
+    setQualityLevels([]);
+    setQualityLevel(-1);
     setSubtitleTracks([]);
     setSubtitleTrack(-1);
 
-    const handleNativeLoaded = () => {
+    const loadTimeout = setTimeout(() => {
+      if (disposed || settled) return;
+      settled = true;
+      if (hls) {
+        hls.destroy();
+        hls = null;
+        hlsRef.current = null;
+      }
+      setLoading(false);
+      onErrorRef.current?.(createStreamError(StreamErrorCode.TIMEOUT, 'Stream initialization timed out.'));
+    }, LOAD_TIMEOUT_MS);
+
+    const markReady = () => {
       if (disposed) return;
+      settled = true;
+      clearTimeout(loadTimeout);
       setLoading(false);
       setReady(true);
+      onReadyRef.current?.();
       if (autoPlay) video.play().catch(() => {});
     };
 
@@ -487,15 +616,28 @@ export default function NovaPlayer({
 
     if (isHls) {
       if (Hls.isSupported()) {
-        hls = new Hls({ maxLoadingDelay: 4, minAutoBitrate: 0 });
+        usingHlsJsRef.current = true;
+        hls = new Hls({
+          maxLoadingDelay: 4,
+          minAutoBitrate: 0,
+          enableWorker: true,
+        });
         hlsRef.current = hls;
-        hls.loadSource(src);
+        hls.loadSource(urlCheck.url);
         hls.attachMedia(video);
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
           if (disposed) return;
-          setLoading(false);
-          setReady(true);
-          if (autoPlay) video.play().catch(() => {});
+          if (Array.isArray(data?.levels) && data.levels.length > 1) {
+            setQualityLevels(
+              data.levels.map((lvl, idx) => ({
+                index: idx,
+                height: lvl.height || 0,
+                bitrate: lvl.bitrate || 0,
+                label: lvl.height ? `${lvl.height}p` : `${Math.round((lvl.bitrate || 0) / 1000)} kbps`,
+              }))
+            );
+          }
+          markReady();
         });
         hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, handleSubtitleTracks);
         hls.on(Hls.Events.ERROR, (_, data) => {
@@ -507,29 +649,52 @@ export default function NovaPlayer({
             mediaRetries += 1;
             hls.recoverMediaError();
           } else {
+            settled = true;
+            clearTimeout(loadTimeout);
             hls.destroy();
+            hls = null;
             hlsRef.current = null;
-            onError?.('Playback stream failed');
+            setLoading(false);
+            const code =
+              data.type === Hls.ErrorTypes.NETWORK_ERROR
+                ? StreamErrorCode.NETWORK_ERROR
+                : StreamErrorCode.MEDIA_ERROR;
+            onErrorRef.current?.(
+              createStreamError(code, `HLS stream failed (${data.details || data.type}).`)
+            );
           }
         });
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-        video.src = src;
-        video.addEventListener('loadedmetadata', handleNativeLoaded);
+        video.src = urlCheck.url;
+        video.addEventListener('loadedmetadata', markReady);
+      } else {
+        settled = true;
+        clearTimeout(loadTimeout);
+        setLoading(false);
+        onErrorRef.current?.(
+          createStreamError(StreamErrorCode.UNSUPPORTED_FORMAT, 'HLS playback is not supported in this browser.')
+        );
       }
     } else {
-      video.src = src;
-      video.addEventListener('loadedmetadata', handleNativeLoaded);
+      video.src = urlCheck.url;
+      video.addEventListener('loadedmetadata', markReady);
     }
 
     return () => {
       disposed = true;
-      video.removeEventListener('loadedmetadata', handleNativeLoaded);
+      clearTimeout(loadTimeout);
+      video.removeEventListener('loadedmetadata', markReady);
       if (hls) {
         hls.destroy();
+        hls = null;
         hlsRef.current = null;
       }
+      usingHlsJsRef.current = false;
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
     };
-  }, [src, autoPlay, isHls, onError]);
+  }, [src, mimeType, autoPlay, isHls]);
 
   const handleVideoPointerUp = useCallback((e) => {
     if (showSettings || showSubtitles) {
@@ -592,8 +757,13 @@ export default function NovaPlayer({
         onLoadedMetadata={onLoaded}
         onWaiting={() => setLoading(true)}
         onCanPlay={() => setLoading(false)}
-        onError={() => {
-          if (!isHls) onError?.('Video playback error');
+        onError={(e) => {
+          // When HLS.js manages MSE, let HLS.js handle recovery/fatal reporting.
+          // For native HLS (Safari) and direct MP4/WebM, always report MediaError.
+          if (!usingHlsJsRef.current) {
+            setLoading(false);
+            onErrorRef.current?.(describeMediaError(e.currentTarget?.error));
+          }
         }}
         preload="auto"
         style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
@@ -1146,6 +1316,43 @@ export default function NovaPlayer({
                           <span>{s === 1 ? 'Normal (1x)' : `${s}x`}</span>
                         </button>
                       ))}
+                      {qualityLevels.length > 1 && (
+                        <>
+                          <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', margin: '6px 4px' }} />
+                          <div style={{ padding: '4px 10px', fontSize: 11, color: THEME.textMuted, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 1 }}>
+                            Quality
+                          </div>
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={qualityLevel === -1}
+                            className="nova-player-menu-item"
+                            data-active={qualityLevel === -1}
+                            onClick={() => changeQuality(-1)}
+                          >
+                            <span style={{ width: 16, display: 'inline-flex', justifyContent: 'center' }}>
+                              {qualityLevel === -1 && <Check size={14} />}
+                            </span>
+                            <span>Auto</span>
+                          </button>
+                          {[...qualityLevels].sort((a, b) => b.height - a.height).map(lvl => (
+                            <button
+                              key={lvl.index}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={qualityLevel === lvl.index}
+                              className="nova-player-menu-item"
+                              data-active={qualityLevel === lvl.index}
+                              onClick={() => changeQuality(lvl.index)}
+                            >
+                              <span style={{ width: 16, display: 'inline-flex', justifyContent: 'center' }}>
+                                {qualityLevel === lvl.index && <Check size={14} />}
+                              </span>
+                              <span>{lvl.label}</span>
+                            </button>
+                          ))}
+                        </>
+                      )}
                     </motion.div>
                   )}
                 </AnimatePresence>

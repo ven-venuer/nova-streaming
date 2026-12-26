@@ -2,16 +2,34 @@ import React, { useContext, useEffect, useRef, useState, useCallback, useMemo } 
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft, X, ChevronLeft, ChevronRight,
-  ListVideo, Server, Check, Play, Film, RefreshCw,
+  ListVideo, Server, Check, Play, Film, RefreshCw, RotateCcw,
 } from 'lucide-react';
 import { AppContext } from '../App.jsx';
 import {
-  getMovieEmbedUrl,
-  getTVEmbedUrl,
-  PROVIDERS,
   fetchTVDetails,
   fetchTVSeasonEpisodes,
 } from '../tmdb.js';
+import {
+  STREAM_PROVIDERS as PROVIDERS,
+  getProviderById,
+  parseProviderMessage,
+  StreamErrorCode,
+  createStreamError,
+} from '../streaming/providers.js';
+import { sourceMonitor } from '../streaming/sourceMonitor.js';
+import {
+  selectInitialProvider,
+  getNextFailoverProvider,
+  loadSourceForProvider,
+} from '../streaming/sourceController.js';
+import {
+  getPlaybackPosition,
+  savePlaybackPosition,
+  clearPlaybackPosition,
+  getPlayerPreferences,
+  savePlayerPreferences,
+} from '../streaming/playbackState.js';
+import { parsePlaybackDeepLink } from '../streaming/urlValidator.js';
 import NovaPlayer from './NovaPlayer.jsx';
 
 const THEME = {
@@ -199,25 +217,84 @@ export default function VideoPlayer() {
     setPlayerSeason,
     setPlayerEpisode,
     addToHistory,
+    watchHistory,
+    userSettings,
   } = useContext(AppContext);
+
+  const isTv = item?.type === 'tv';
+  const mediaId = item?.tmdbId || item?.id;
+  const currentSeason = Math.max(1, Number(playerSeason) || 1);
+  const currentEpisode = Math.max(1, Number(playerEpisode) || 1);
 
   const containerRef = useRef(null);
   const triedRef = useRef(new Set());
   const loaderTimer = useRef(null);
+  const embedTimeoutRef = useRef(null);
+  const embedStartTimeRef = useRef(0);
   const topBarTimer = useRef(null);
   const topBarHoverRef = useRef(false);
   const topBarFocusRef = useRef(false);
   const activeEpisodeBtnRef = useRef(null);
   const lastHistoryKeyRef = useRef('');
+  const liveTimeRef = useRef({ currentTime: 0, duration: 0 });
+  const lastSavedAtRef = useRef(0);
+  const mediaIdRef = useRef(mediaId);
+  mediaIdRef.current = mediaId;
 
-  const [provider, setProvider] = useState('videasy');
-  const [streamUrl, setStreamUrl] = useState(null);
-  const [useNovaPlayer, setUseNovaPlayer] = useState(false);
-  const [loadingStream, setLoadingStream] = useState(false);
-  const [streamError, setStreamError] = useState(null);
+  const autoPlayEnabled = userSettings?.autoplay !== false;
+  const autoNextEnabled = userSettings?.autoNextEpisode !== false;
+
+  // Player preferences (persisted volume, mute, playbackRate, preferredProvider)
+  const [playerPrefs, setPlayerPrefs] = useState(() => {
+    const prefs = getPlayerPreferences();
+    if (typeof userSettings?.volume === 'number' && prefs.volume === 1) {
+      return { ...prefs, volume: Math.max(0, Math.min(1, userSettings.volume / 100)) };
+    }
+    return prefs;
+  });
+
+  // Initial provider chosen via sourceController (respects inline authorized source, deep link, user pref, history, health)
+  const [provider, setProvider] = useState(() => {
+    const deepLink = typeof window !== 'undefined' ? parsePlaybackDeepLink(window.location.search) : null;
+    const historyEntry = Array.isArray(watchHistory)
+      ? watchHistory.find((h) => String(h.id) === String(mediaId))
+      : null;
+    return selectInitialProvider({
+      providers: PROVIDERS,
+      deepLinkProviderId: deepLink?.provider || null,
+      preferredProviderId: getPlayerPreferences().preferredProvider,
+      historyProviderId: historyEntry?.provider || null,
+      monitor: sourceMonitor,
+      media: item,
+    });
+  });
+
+  // Resolved source state (eliminates direct-to-embed flash bug)
+  const [resolvedSource, setResolvedSource] = useState(null);
+  const [loadingSource, setLoadingSource] = useState(false);
+  const [sourceError, setSourceError] = useState(null);
   const [allFailed, setAllFailed] = useState(false);
+  const [embedLoaded, setEmbedLoaded] = useState(false);
+  const [embedStalled, setEmbedStalled] = useState(false);
   const [showLoader, setShowLoader] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [subtitles, setSubtitles] = useState([]);
+  const [healthMap, setHealthMap] = useState(() => sourceMonitor.getAllHealth());
+
+  // Resume position for current media/episode (also carried across source switches)
+  const [resumeTime, setResumeTime] = useState(() => {
+    const deepLink = typeof window !== 'undefined' ? parsePlaybackDeepLink(window.location.search) : null;
+    if (deepLink?.startTime && String(deepLink.id) === String(mediaId)) {
+      return deepLink.startTime;
+    }
+    const saved = getPlaybackPosition({
+      mediaId,
+      type: isTv ? 'tv' : 'movie',
+      season: isTv ? currentSeason : null,
+      episode: isTv ? currentEpisode : null,
+    });
+    return saved?.currentTime || 0;
+  });
 
   // TV metadata & per-season episodes
   const [tvDetails, setTvDetails] = useState(null);
@@ -231,10 +308,17 @@ export default function VideoPlayer() {
   const [drawerSeason, setDrawerSeason] = useState(1);
   const [showSources, setShowSources] = useState(false);
 
-  const isTv = item?.type === 'tv';
-  const mediaId = item?.tmdbId || item?.id;
-  const currentSeason = Math.max(1, Number(playerSeason) || 1);
-  const currentEpisode = Math.max(1, Number(playerEpisode) || 1);
+  const currentProvider = useMemo(() => getProviderById(provider), [provider]);
+  const isDirectStream = currentProvider?.mode === 'direct';
+  const useNovaPlayer = Boolean(
+    resolvedSource && resolvedSource.mode === 'direct' && resolvedSource.providerId === provider && !loadingSource
+  );
+  const embedUrl = resolvedSource && resolvedSource.mode === 'embed' && resolvedSource.providerId === provider
+    ? resolvedSource.url
+    : null;
+
+  // Subscribe to live provider health updates
+  useEffect(() => sourceMonitor.subscribe(setHealthMap), []);
 
   // Lock page scroll while player is open
   useEffect(() => {
@@ -244,6 +328,45 @@ export default function VideoPlayer() {
       document.body.style.overflow = prevOverflow;
     };
   }, []);
+
+  // Helper to persist live playback position immediately
+  const persistCurrentPosition = useCallback((overrideTime = null, overrideDuration = null) => {
+    if (!mediaId) return;
+    const t = overrideTime !== null ? overrideTime : liveTimeRef.current.currentTime;
+    const d = overrideDuration !== null ? overrideDuration : liveTimeRef.current.duration;
+    if (!Number.isFinite(t) || t < 5) return;
+    savePlaybackPosition({
+      mediaId,
+      type: isTv ? 'tv' : 'movie',
+      season: isTv ? currentSeason : null,
+      episode: isTv ? currentEpisode : null,
+      currentTime: t,
+      duration: d,
+      providerId: provider,
+    });
+  }, [mediaId, isTv, currentSeason, currentEpisode, provider]);
+
+  // Save position on unmount / title change
+  useEffect(() => () => {
+    persistCurrentPosition();
+  }, [persistCurrentPosition]);
+
+  // Reset per-episode playback position when title or episode changes
+  const prevMediaKeyRef = useRef(`${mediaId}-${isTv ? `${currentSeason}-${currentEpisode}` : 'movie'}`);
+  useEffect(() => {
+    const nextKey = `${mediaId}-${isTv ? `${currentSeason}-${currentEpisode}` : 'movie'}`;
+    if (prevMediaKeyRef.current !== nextKey) {
+      prevMediaKeyRef.current = nextKey;
+      liveTimeRef.current = { currentTime: 0, duration: 0 };
+      const saved = getPlaybackPosition({
+        mediaId,
+        type: isTv ? 'tv' : 'movie',
+        season: isTv ? currentSeason : null,
+        episode: isTv ? currentEpisode : null,
+      });
+      setResumeTime(saved?.currentTime || 0);
+    }
+  }, [mediaId, isTv, currentSeason, currentEpisode]);
 
   // ── Fetch authoritative TV details (real seasons & episode counts) ──
   useEffect(() => {
@@ -293,9 +416,11 @@ export default function VideoPlayer() {
   // Helper to fetch & cache a season's aired episodes
   const loadSeasonEpisodes = useCallback(async (seasonNum) => {
     if (!isTv || !mediaId || !seasonNum) return [];
+    const targetMediaId = mediaId;
     setLoadingSeasonNum(seasonNum);
     try {
-      const eps = await fetchTVSeasonEpisodes(mediaId, seasonNum, { onlyAired: true });
+      const eps = await fetchTVSeasonEpisodes(targetMediaId, seasonNum, { onlyAired: true });
+      if (mediaIdRef.current !== targetMediaId) return [];
       setSeasonEpisodesMap(prev => ({ ...prev, [seasonNum]: eps }));
       return eps;
     } catch {
@@ -429,10 +554,11 @@ export default function VideoPlayer() {
     const sNum = Number(season);
     const eNum = Number(episode);
     if (!Number.isFinite(sNum) || sNum < 1 || !Number.isFinite(eNum) || eNum < 1) return;
+    persistCurrentPosition();
     setPlayerSeason(sNum);
     setPlayerEpisode(eNum);
     setShowEpisodes(false);
-  }, [isTv, setPlayerSeason, setPlayerEpisode]);
+  }, [isTv, persistCurrentPosition, setPlayerSeason, setPlayerEpisode]);
 
   const goNext = useCallback(() => {
     if (!nextEpisodeTarget) return;
@@ -447,6 +573,7 @@ export default function VideoPlayer() {
       return;
     }
     if (currentSeasonIdx > 0) {
+      const targetMediaId = mediaId;
       const prevSeason = seasonsList[currentSeasonIdx - 1];
       const prevSeasonNum = prevSeason.season_number;
       const cached = seasonEpisodesMap[prevSeasonNum];
@@ -454,13 +581,14 @@ export default function VideoPlayer() {
         goToEpisode(prevSeasonNum, cached[cached.length - 1].num);
       } else {
         const fetched = await loadSeasonEpisodes(prevSeasonNum);
+        if (mediaIdRef.current !== targetMediaId) return;
         const lastNum = fetched.length > 0
           ? fetched[fetched.length - 1].num
           : Math.max(1, prevSeason.episode_count || 1);
         goToEpisode(prevSeasonNum, lastNum);
       }
     }
-  }, [isTv, activeEpisodes, currentEpisode, currentSeason, currentSeasonIdx, seasonsList, seasonEpisodesMap, goToEpisode, loadSeasonEpisodes]);
+  }, [isTv, mediaId, activeEpisodes, currentEpisode, currentSeason, currentSeasonIdx, seasonsList, seasonEpisodesMap, goToEpisode, loadSeasonEpisodes]);
 
   // ── Record Watch History on episode/provider changes ──
   useEffect(() => {
@@ -471,16 +599,8 @@ export default function VideoPlayer() {
     addToHistory(item, isTv ? currentSeason : undefined, isTv ? currentEpisode : undefined, provider);
   }, [item, mediaId, isTv, currentSeason, currentEpisode, provider, addToHistory]);
 
-  // ── Provider & Embed URL ──
-  const embedUrl = isTv
-    ? getTVEmbedUrl(mediaId, currentSeason, currentEpisode, provider)
-    : getMovieEmbedUrl(mediaId, provider);
-
-  const currentProvider = PROVIDERS.find(p => p.id === provider);
-  const isDirectStream = provider === 'nova_native' || provider === 'flixquest' || provider === 'zenith';
-
   // ── Auto-hide top bar logic ──
-  const topBarPinned = showEpisodes || showSources || allFailed || (loadingStream && isDirectStream);
+  const topBarPinned = showEpisodes || showSources || allFailed || embedStalled || (loadingSource && isDirectStream);
 
   const scheduleTopBarHide = useCallback(() => {
     clearTimeout(topBarTimer.current);
@@ -522,135 +642,197 @@ export default function VideoPlayer() {
   const showSwitchNotice = useCallback((msg) => {
     setSwitchNotice(msg);
     clearTimeout(noticeTimerRef.current);
-    noticeTimerRef.current = setTimeout(() => setSwitchNotice(null), 2800);
+    noticeTimerRef.current = setTimeout(() => setSwitchNotice(null), 3200);
   }, []);
 
   useEffect(() => () => clearTimeout(noticeTimerRef.current), []);
 
-  const fallbackToNext = useCallback((failedProviderId) => {
+  // Preserve current playback time when switching sources on the same title/episode
+  const snapshotTimeForSourceSwitch = useCallback(() => {
+    const live = liveTimeRef.current.currentTime;
+    if (Number.isFinite(live) && live >= 5) {
+      setResumeTime(Math.floor(live));
+      persistCurrentPosition(live, liveTimeRef.current.duration);
+    }
+  }, [persistCurrentPosition]);
+
+  const fallbackToNext = useCallback((failedProviderId, errorObj = null) => {
+    snapshotTimeForSourceSwitch();
+    if (errorObj) {
+      sourceMonitor.recordFailure(failedProviderId, errorObj);
+    }
     triedRef.current = new Set([...triedRef.current, failedProviderId]);
-    const nextProvider = PROVIDERS.find(p => !triedRef.current.has(p.id));
+
+    const nextProvider = getNextFailoverProvider({
+      providers: PROVIDERS,
+      triedIds: triedRef.current,
+      failedProviderId,
+      monitor: sourceMonitor,
+      media: item,
+    });
+
     if (nextProvider) {
       setProvider(nextProvider.id);
-      showSwitchNotice(`Switched to ${nextProvider.name.replace(/\s*\(.*?\)\s*/g, '').trim()}`);
+      const failedName = getProviderById(failedProviderId)?.shortName || failedProviderId;
+      showSwitchNotice(`${failedName} failed — switched to ${nextProvider.shortName}`);
     } else {
+      setSourceError(
+        errorObj || createStreamError(StreamErrorCode.ALL_FAILED, 'All streaming sources are unavailable.')
+      );
       setAllFailed(true);
     }
-  }, [showSwitchNotice]);
+  }, [item, snapshotTimeForSourceSwitch, showSwitchNotice]);
 
   const cycleToNextSource = useCallback(() => {
+    snapshotTimeForSourceSwitch();
     const idx = PROVIDERS.findIndex(p => p.id === provider);
     const nextProvider = PROVIDERS[(idx + 1) % PROVIDERS.length];
     if (!nextProvider) return;
     triedRef.current = new Set();
     setAllFailed(false);
+    setSourceError(null);
+    setEmbedStalled(false);
     setProvider(nextProvider.id);
+    savePlayerPreferences({ preferredProvider: nextProvider.id });
     setShowSources(false);
-    showSwitchNotice(`Switched to ${nextProvider.name.replace(/\s*\(.*?\)\s*/g, '').trim()}`);
-  }, [provider, showSwitchNotice]);
+    showSwitchNotice(`Switched to ${nextProvider.shortName}`);
+  }, [provider, snapshotTimeForSourceSwitch, showSwitchNotice]);
 
   const handleManualProviderChange = useCallback((nextProviderId) => {
+    snapshotTimeForSourceSwitch();
     triedRef.current = new Set();
     setAllFailed(false);
-    setProvider(nextProviderId);
+    setSourceError(null);
+    setEmbedStalled(false);
+    savePlayerPreferences({ preferredProvider: nextProviderId });
+    if (nextProviderId === provider) {
+      setRetryNonce(n => n + 1);
+    } else {
+      setProvider(nextProviderId);
+    }
     setShowSources(false);
-  }, []);
+  }, [provider, snapshotTimeForSourceSwitch]);
 
-  useEffect(() => {
-    setStreamUrl(null);
-    setUseNovaPlayer(false);
-    setLoadingStream(false);
-    setStreamError(null);
+  const handleRetryAllSources = useCallback(() => {
+    sourceMonitor.reset();
+    triedRef.current = new Set();
     setAllFailed(false);
-    setShowLoader(true);
-    clearTimeout(loaderTimer.current);
-    loaderTimer.current = setTimeout(() => setShowLoader(false), 650);
-    return () => clearTimeout(loaderTimer.current);
-  }, [provider, currentSeason, currentEpisode]);
+    setSourceError(null);
+    setEmbedStalled(false);
+    const initial = selectInitialProvider({
+      providers: PROVIDERS,
+      preferredProviderId: getPlayerPreferences().preferredProvider,
+      monitor: sourceMonitor,
+      media: item,
+    });
+    if (initial === provider) {
+      setRetryNonce(n => n + 1);
+    } else {
+      setProvider(initial);
+    }
+  }, [item, provider]);
 
+  // Reset tried providers when media/episode changes
   useEffect(() => {
     triedRef.current = new Set();
     setAllFailed(false);
+    setSourceError(null);
+    setEmbedStalled(false);
   }, [mediaId, currentSeason, currentEpisode]);
 
-  // ── Direct stream extraction (for NovaPlayer providers, with AbortController) ──
+  // ── Unified Source Loader (Direct & Embed via sourceController) ──
   useEffect(() => {
-    if (!mediaId || !isDirectStream) return;
+    if (!item || !mediaId || allFailed) return;
 
     const controller = new AbortController();
     let cancelled = false;
 
-    const fetchStream = async () => {
-      setLoadingStream(true);
-      setStreamError(null);
-      let data;
+    clearTimeout(loaderTimer.current);
+    clearTimeout(embedTimeoutRef.current);
 
-      try {
-        if (provider === 'nova_native') {
-          const response = await fetch(
-            `/api/stream-source?tmdbId=${mediaId}&type=${item.type}&title=${encodeURIComponent(item.title)}`,
-            { signal: controller.signal }
-          );
-          data = await response.json();
-          if (cancelled) return;
-          if (data.success && data.url) {
-            setStreamUrl(data.url);
-            setUseNovaPlayer(true);
-          } else {
-            setStreamError(data.error || 'Failed to get stream');
-          }
-        } else if (provider === 'flixquest') {
-          const url = isTv
-            ? `https://flixquest-scraper-five.vercel.app/vixsrc/stream-tv?tmdbId=${mediaId}&season=${currentSeason}&episode=${currentEpisode}`
-            : `https://flixquest-scraper-five.vercel.app/vixsrc/stream-movie?tmdbId=${mediaId}`;
+    setResolvedSource(null);
+    setSourceError(null);
+    setEmbedLoaded(false);
+    setEmbedStalled(false);
+    setLoadingSource(true);
+    setShowLoader(true);
 
-          const response = await fetch(url, { signal: controller.signal });
-          data = await response.json();
-          if (cancelled) return;
+    const mediaPayload = {
+      id: mediaId,
+      tmdbId: item.tmdbId || item.id,
+      imdbId: item.imdbId || null,
+      type: isTv ? 'tv' : 'movie',
+      season: isTv ? currentSeason : undefined,
+      episode: isTv ? currentEpisode : undefined,
+      title: item.title || '',
+      streamUrl: item.streamUrl || null,
+      sources: item.sources || null,
+    };
 
-          if (data.success && data.links && data.links.length > 0) {
-            setStreamUrl(data.links[0].url);
-            setUseNovaPlayer(true);
-          } else {
-            setStreamError(data.error || 'No streams found for this media');
-          }
-        } else if (provider === 'zenith') {
-          const apiUrl = isTv
-            ? `https://movie-scraper-sooty.vercel.app/api?id=${mediaId}&s=${currentSeason}&e=${currentEpisode}`
-            : `https://movie-scraper-sooty.vercel.app/api?id=${mediaId}`;
+    const run = async () => {
+      const result = await loadSourceForProvider({
+        providerId: provider,
+        media: mediaPayload,
+        options: {
+          autoPlay: autoPlayEnabled,
+          autoNext: autoNextEnabled,
+          startTime: resumeTime,
+        },
+        monitor: sourceMonitor,
+        signal: controller.signal,
+      });
 
-          const response = await fetch(apiUrl, { signal: controller.signal });
-          data = await response.json();
-          if (cancelled) return;
+      if (cancelled) return;
 
-          if (data.url) {
-            setStreamUrl(`https://movie-scraper-sooty.vercel.app/api?url=${encodeURIComponent(data.url)}`);
-            setUseNovaPlayer(true);
-          } else {
-            setStreamError(data.error || 'No stream found');
-          }
+      if (result.ok && result.source) {
+        setResolvedSource(result.source);
+        setLoadingSource(false);
+
+        if (result.source.mode === 'embed') {
+          embedStartTimeRef.current = Date.now();
+          loaderTimer.current = setTimeout(() => setShowLoader(false), 650);
+          const timeoutMs = result.source.provider?.timeoutMs || 12000;
+          embedTimeoutRef.current = setTimeout(() => {
+            if (!cancelled) {
+              setEmbedStalled(true);
+              sourceMonitor.recordFailure(
+                provider,
+                createStreamError(StreamErrorCode.EMBED_TIMEOUT, 'Embed took too long to respond.')
+              );
+            }
+          }, timeoutMs);
+        } else {
+          setShowLoader(false);
         }
-      } catch (err) {
-        if (!cancelled && err.name !== 'AbortError') {
-          setStreamError('Connection error');
-        }
-      } finally {
-        if (!cancelled) setLoadingStream(false);
+      } else if (result.error?.code !== StreamErrorCode.ABORTED) {
+        setLoadingSource(false);
+        setShowLoader(false);
+        setSourceError(result.error);
+        fallbackToNext(provider, result.error);
       }
     };
 
-    fetchStream();
+    run();
+
     return () => {
       cancelled = true;
       controller.abort();
+      clearTimeout(loaderTimer.current);
+      clearTimeout(embedTimeoutRef.current);
     };
-  }, [provider, mediaId, item?.type, item?.title, currentSeason, currentEpisode, isTv, isDirectStream]);
-
-  useEffect(() => {
-    if (streamError && isDirectStream && !loadingStream) {
-      fallbackToNext(provider);
-    }
-  }, [streamError, loadingStream, provider, fallbackToNext, isDirectStream]);
+  }, [
+    provider,
+    mediaId,
+    item,
+    isTv,
+    currentSeason,
+    currentEpisode,
+    autoPlayEnabled,
+    autoNextEnabled,
+    retryNonce,
+    allFailed,
+    fallbackToNext,
+  ]);
 
   // ── External Subtitles (with AbortController) ──
   useEffect(() => {
@@ -666,6 +848,10 @@ export default function VideoPlayer() {
           params.set('episode', String(currentEpisode));
         }
         const response = await fetch(`/api/subtitles?${params}`, { signal: controller.signal });
+        if (!response.ok) {
+          if (!cancelled) setSubtitles([]);
+          return;
+        }
         const data = await response.json();
         if (cancelled) return;
 
@@ -733,19 +919,62 @@ export default function VideoPlayer() {
     return () => window.removeEventListener('keydown', handleKey);
   }, [setPlayerTitle, showEpisodes, showSources, isTv, nextEpisodeTarget, hasPrevEpisode, goNext, goPrev, revealTopBar]);
 
-  // ── Sync season/episode from embed iframe postMessages (validated) ──
-  useEffect(() => {
-    if (!isTv) return;
-    const handleMessage = (event) => {
-      try {
-        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-        const s = Number(data?.season || data?.data?.season || data?.detail?.season || data?.data?.last_season_watched);
-        const e = Number(data?.episode || data?.data?.episode || data?.detail?.episode || data?.data?.last_episode_watched);
+  // ── Handle playback progress updates & episode completion (both NovaPlayer & Embed postMessages) ──
+  const handleTimeUpdate = useCallback((time, dur) => {
+    liveTimeRef.current = { currentTime: time, duration: dur || 0 };
+    const now = Date.now();
+    if (now - lastSavedAtRef.current >= 5000) {
+      lastSavedAtRef.current = now;
+      persistCurrentPosition(time, dur || 0);
+    }
+  }, [persistCurrentPosition]);
 
-        if (!Number.isInteger(s) || !Number.isInteger(e) || s < 1 || e < 1) return;
+  const handlePlaybackEnded = useCallback(() => {
+    if (mediaId) {
+      clearPlaybackPosition({
+        mediaId,
+        type: isTv ? 'tv' : 'movie',
+        season: isTv ? currentSeason : null,
+        episode: isTv ? currentEpisode : null,
+      });
+    }
+    liveTimeRef.current = { currentTime: 0, duration: 0 };
+    if (isTv && autoNextEnabled && nextEpisodeTarget) {
+      showSwitchNotice(`Playing next: S${nextEpisodeTarget.season} · E${nextEpisodeTarget.episode}`);
+      goNext();
+    }
+  }, [mediaId, isTv, currentSeason, currentEpisode, autoNextEnabled, nextEpisodeTarget, goNext, showSwitchNotice]);
+
+  const handlePlaybackStateChange = useCallback((partial) => {
+    const next = savePlayerPreferences(partial);
+    setPlayerPrefs(next);
+  }, []);
+
+  // ── Sync progress, ended, and season/episode from embed iframe postMessages (origin-validated) ──
+  useEffect(() => {
+    if (!currentProvider || currentProvider.mode !== 'embed') return;
+
+    const handleMessage = (event) => {
+      const parsed = parseProviderMessage(event, currentProvider, {
+        mediaId,
+        type: isTv ? 'tv' : 'movie',
+      });
+      if (!parsed) return;
+
+      if (parsed.currentTime !== null) {
+        handleTimeUpdate(parsed.currentTime, parsed.duration || 0);
+      }
+
+      if (parsed.event === 'ended') {
+        handlePlaybackEnded();
+        return;
+      }
+
+      if (isTv && parsed.season !== null && parsed.episode !== null) {
+        const s = parsed.season;
+        const e = parsed.episode;
         if (s === currentSeason && e === currentEpisode) return;
 
-        // Validate against known real seasons/episodes if loaded
         if (seasonsList.length > 0 && tvDetails) {
           const matchedSeason = seasonsList.find(sec => sec.season_number === s);
           if (!matchedSeason) return;
@@ -758,17 +987,52 @@ export default function VideoPlayer() {
 
         setPlayerSeason(s);
         setPlayerEpisode(e);
-      } catch {
-        // Ignore unrelated postMessage payloads
       }
     };
+
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [isTv, currentSeason, currentEpisode, seasonsList, tvDetails, seasonEpisodesMap, setPlayerSeason, setPlayerEpisode]);
+  }, [
+    currentProvider,
+    mediaId,
+    isTv,
+    currentSeason,
+    currentEpisode,
+    seasonsList,
+    tvDetails,
+    seasonEpisodesMap,
+    setPlayerSeason,
+    setPlayerEpisode,
+    handleTimeUpdate,
+    handlePlaybackEnded,
+  ]);
 
-  const handleNovaError = useCallback(() => {
-    if (isDirectStream) fallbackToNext(provider);
+  const handleNovaError = useCallback((err) => {
+    const errorObj = typeof err === 'string'
+      ? createStreamError(StreamErrorCode.MEDIA_ERROR, err)
+      : (err || createStreamError(StreamErrorCode.MEDIA_ERROR, 'Playback stream failed.'));
+    if (isDirectStream) {
+      fallbackToNext(provider, errorObj);
+    }
   }, [isDirectStream, fallbackToNext, provider]);
+
+  const handleNovaReady = useCallback(() => {
+    sourceMonitor.recordSuccess(provider);
+  }, [provider]);
+
+  const handleEmbedLoad = useCallback(() => {
+    clearTimeout(embedTimeoutRef.current);
+    setEmbedLoaded(true);
+    setEmbedStalled(false);
+    setShowLoader(false);
+    const latencyMs = embedStartTimeRef.current > 0 ? Date.now() - embedStartTimeRef.current : null;
+    sourceMonitor.recordSuccess(provider, latencyMs);
+  }, [provider]);
+
+  const mergedSubtitles = useMemo(() => {
+    const providerSubs = Array.isArray(resolvedSource?.subtitles) ? resolvedSource.subtitles : [];
+    return [...providerSubs, ...subtitles];
+  }, [resolvedSource, subtitles]);
 
   const subtitleLine = useMemo(() => {
     if (!isTv) return item?.year || '';
@@ -778,7 +1042,7 @@ export default function VideoPlayer() {
     return `S${currentSeason} · E${currentEpisode}${epTitle}`;
   }, [isTv, item?.year, currentSeason, currentEpisode, currentEpisodeMeta]);
 
-  const shortProviderName = (currentProvider?.name || provider).replace(/\s*\(.*?\)\s*/g, '').trim();
+  const shortProviderName = currentProvider?.shortName || (currentProvider?.name || provider).replace(/\s*\(.*?\)\s*/g, '').trim();
 
   const renderTopBar = () => (
     <>
@@ -1006,6 +1270,9 @@ export default function VideoPlayer() {
                 >
                   <div
                     style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
                       padding: '6px 10px 4px',
                       fontSize: 11,
                       color: THEME.textMuted,
@@ -1014,26 +1281,66 @@ export default function VideoPlayer() {
                       letterSpacing: 1,
                     }}
                   >
-                    Source
+                    <span>Source</span>
+                    {Object.values(healthMap).some(h => h?.status === 'unavailable' || h?.status === 'degraded') && (
+                      <button
+                        type="button"
+                        onClick={() => sourceMonitor.reset()}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          color: THEME.textSec,
+                          fontSize: 10,
+                          cursor: 'pointer',
+                          padding: 0,
+                          textTransform: 'none',
+                          letterSpacing: 0,
+                        }}
+                      >
+                        Reset status
+                      </button>
+                    )}
                   </div>
-                  {PROVIDERS.map(p => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={provider === p.id}
-                      className="nova-player-menu-item"
-                      data-active={provider === p.id}
-                      onClick={() => handleManualProviderChange(p.id)}
-                    >
-                      <span style={{ width: 16, display: 'inline-flex', justifyContent: 'center', color: THEME.primary }}>
-                        {provider === p.id && <Check size={14} />}
-                      </span>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {p.name}
-                      </span>
-                    </button>
-                  ))}
+                  {PROVIDERS.map(p => {
+                    const health = healthMap[p.id] || sourceMonitor.getHealth(p.id);
+                    const dotColor =
+                      health.status === 'healthy' ? '#46d369'
+                      : health.status === 'degraded' ? '#f5c518'
+                      : health.status === 'unavailable' ? '#e50914'
+                      : 'rgba(255,255,255,0.28)';
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={provider === p.id}
+                        title={health.lastError ? `${p.name} — ${health.lastError}` : p.name}
+                        className="nova-player-menu-item"
+                        data-active={provider === p.id}
+                        onClick={() => handleManualProviderChange(p.id)}
+                      >
+                        <span style={{ width: 16, display: 'inline-flex', justifyContent: 'center', color: THEME.primary }}>
+                          {provider === p.id && <Check size={14} />}
+                        </span>
+                        <span
+                          aria-label={`Status: ${health.status}`}
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: '50%',
+                            background: dotColor,
+                            flexShrink: 0,
+                          }}
+                        />
+                        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {p.name}
+                        </span>
+                        <span style={{ fontSize: 10, color: THEME.textMuted, flexShrink: 0 }}>
+                          {p.mode === 'direct' ? 'HLS' : 'Embed'}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -1350,23 +1657,33 @@ export default function VideoPlayer() {
             <X size={28} color={THEME.primary} />
           </div>
           <div style={{ color: '#fff', fontSize: 17, fontWeight: 600 }}>All sources unavailable</div>
-          <div style={{ color: THEME.textSec, fontSize: 13.5, textAlign: 'center', maxWidth: 340, lineHeight: 1.45 }}>
-            No provider could play this title right now. Try selecting another source from the top-right menu.
+          <div style={{ color: THEME.textSec, fontSize: 13.5, textAlign: 'center', maxWidth: 360, lineHeight: 1.45 }}>
+            {sourceError?.message || 'No provider could play this title right now. Try retrying or selecting another source.'}
           </div>
-          <button
-            type="button"
-            className="nova-player-btn nova-player-top-btn"
-            onClick={(e) => { e.stopPropagation(); setShowSources(true); }}
-            style={{ marginTop: 4, background: THEME.primary, borderColor: THEME.primary }}
-          >
-            <Server size={15} />
-            Choose Source
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <button
+              type="button"
+              className="nova-player-btn nova-player-top-btn"
+              onClick={(e) => { e.stopPropagation(); handleRetryAllSources(); }}
+              style={{ background: THEME.primary, borderColor: THEME.primary }}
+            >
+              <RotateCcw size={15} />
+              Retry All Sources
+            </button>
+            <button
+              type="button"
+              className="nova-player-btn nova-player-top-btn"
+              onClick={(e) => { e.stopPropagation(); setShowSources(true); }}
+            >
+              <Server size={15} />
+              Choose Source
+            </button>
+          </div>
         </motion.div>
       );
     }
 
-    if (loadingStream && isDirectStream) {
+    if (loadingSource || (isDirectStream && !useNovaPlayer)) {
       return (
         <motion.div
           key="stream-loading"
@@ -1393,15 +1710,17 @@ export default function VideoPlayer() {
               borderRadius: '50%',
             }}
           />
-          <div style={{ color: THEME.textSec, fontSize: 13 }}>Loading stream...</div>
+          <div style={{ color: THEME.textSec, fontSize: 13 }}>
+            Connecting to {shortProviderName}...
+          </div>
         </motion.div>
       );
     }
 
-    if (useNovaPlayer && streamUrl && !loadingStream) {
+    if (useNovaPlayer && resolvedSource?.url) {
       return (
         <motion.div
-          key="nova-player"
+          key={`nova-player-${resolvedSource.providerId}-${resolvedSource.url}`}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -1409,11 +1728,22 @@ export default function VideoPlayer() {
           style={{ flex: 1, width: '100%', height: '100%' }}
         >
           <NovaPlayer
-            src={streamUrl}
+            src={resolvedSource.url}
+            mimeType={resolvedSource.mimeType || ''}
+            format={resolvedSource.format || ''}
+            autoPlay={autoPlayEnabled}
+            initialTime={resumeTime}
+            initialVolume={playerPrefs.volume}
+            initialMuted={playerPrefs.muted}
+            initialPlaybackRate={playerPrefs.playbackRate}
             isTv={isTv}
-            subtitles={subtitles}
+            subtitles={mergedSubtitles}
             hasNextEpisode={Boolean(nextEpisodeTarget)}
             onNextEpisode={goNext}
+            onTimeUpdate={handleTimeUpdate}
+            onEnded={handlePlaybackEnded}
+            onReady={handleNovaReady}
+            onPlaybackStateChange={handlePlaybackStateChange}
             onError={handleNovaError}
             onControlsVisibilityChange={setNovaControlsVisible}
           />
@@ -1421,17 +1751,21 @@ export default function VideoPlayer() {
       );
     }
 
+    if (!embedUrl) {
+      return null;
+    }
+
     return (
       <AnimatePresence mode="wait">
         <motion.div
-          key={embedUrl}
+          key={`${embedUrl}-${retryNonce}`}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.3, ease: 'easeInOut' }}
           style={{ flex: 1, width: '100%', height: '100%', position: 'relative' }}
         >
-          {showLoader && (
+          {showLoader && !embedLoaded && (
             <motion.div
               key="loader"
               initial={{ opacity: 0 }}
@@ -1446,6 +1780,7 @@ export default function VideoPlayer() {
                 alignItems: 'center',
                 justifyContent: 'center',
                 background: THEME.bg,
+                pointerEvents: 'none',
               }}
             >
               <motion.div
@@ -1461,6 +1796,47 @@ export default function VideoPlayer() {
               />
             </motion.div>
           )}
+          {embedStalled && !embedLoaded && (
+            <div
+              role="status"
+              style={{
+                position: 'absolute',
+                top: 'max(72px, calc(env(safe-area-inset-top) + 64px))',
+                left: '50%',
+                transform: 'translateX(-50%)',
+                zIndex: 18,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                background: 'rgba(14,14,24,0.94)',
+                border: '1px solid rgba(255,255,255,0.14)',
+                borderRadius: 12,
+                padding: '10px 14px',
+                boxShadow: '0 12px 36px rgba(0,0,0,0.6)',
+                maxWidth: 'calc(100vw - 32px)',
+              }}
+            >
+              <span style={{ fontSize: 13, color: THEME.textSec }}>
+                {shortProviderName} is taking longer than usual.
+              </span>
+              <button
+                type="button"
+                className="nova-player-btn nova-player-top-btn"
+                onClick={() => fallbackToNext(provider, createStreamError(StreamErrorCode.EMBED_TIMEOUT, 'Embed stalled.'))}
+                style={{ height: 32, padding: '0 10px', fontSize: 12, background: THEME.primary, borderColor: THEME.primary }}
+              >
+                Switch Source
+              </button>
+              <button
+                type="button"
+                className="nova-player-btn nova-player-top-btn"
+                onClick={() => handleManualProviderChange(provider)}
+                style={{ height: 32, padding: '0 10px', fontSize: 12 }}
+              >
+                Retry
+              </button>
+            </div>
+          )}
           <iframe
             src={embedUrl}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
@@ -1470,8 +1846,11 @@ export default function VideoPlayer() {
             mozallowfullscreen="true"
             frameBorder="0"
             title={item.title}
+            onLoad={handleEmbedLoad}
             onError={() => {
-              if (!triedRef.current.has(provider)) fallbackToNext(provider);
+              if (!triedRef.current.has(provider)) {
+                fallbackToNext(provider, createStreamError(StreamErrorCode.NETWORK_ERROR, 'Embed failed to load.'));
+              }
             }}
           />
         </motion.div>
