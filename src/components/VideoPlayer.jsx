@@ -987,8 +987,33 @@ export default function VideoPlayer() {
         }
       }
 
+      if (parsed.event === 'ready') {
+        clearTimeout(embedTimeoutRef.current);
+        setEmbedLoaded(true);
+        setEmbedStalled(false);
+        setShowLoader(false);
+        const latencyMs = embedStartTimeRef.current ? Date.now() - embedStartTimeRef.current : null;
+        sourceMonitor.recordSuccess(currentProvider.id, latencyMs);
+        return;
+      }
+
+      if (parsed.event === 'error' && currentProvider.capabilities?.errorEvents) {
+        if (!triedRef.current.has(currentProvider.id)) {
+          fallbackToNext(
+            currentProvider.id,
+            createStreamError(StreamErrorCode.MEDIA_ERROR, parsed.error || `${currentProvider.shortName} reported a playback error.`)
+          );
+        }
+        return;
+      }
+
       if (parsed.event === 'ended') {
         handlePlaybackEnded();
+        return;
+      }
+
+      // Cinesrc docs: do not replace the iframe when internalNavigation is true
+      if (parsed.internalNavigation) {
         return;
       }
 
@@ -1028,6 +1053,7 @@ export default function VideoPlayer() {
     handleTimeUpdate,
     persistCurrentPosition,
     handlePlaybackEnded,
+    fallbackToNext,
   ]);
 
   const handleNovaError = useCallback((err) => {

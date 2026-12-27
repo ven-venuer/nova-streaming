@@ -76,17 +76,38 @@ const VIDNEST_TV_ONLY_CONTROLS = new Set(['prevepisode', 'nextepisode']);
 /**
  * Declarative provider registry.
  * Roster order for embed providers:
- *   1. Cinesrc / Vidcore (pending supplied embed docs)
+ *   1. Cinesrc / Vidcore (https://cinesrc.st/)
  *   2. Vidnest (https://vidnest.fun/)
  *   3. Vidlink (https://vidlink.pro/)
- *   4. Vidly (pending supplied embed docs)
- *   5. Vidbolt (pending supplied embed docs)
+ *   4. Vidly (pending embed docs — site blanked in browser)
+ *   5. Vidbolt (pending integration)
  *
  * - `mode`: 'direct' (resolved to HLS/MP4 for NovaPlayer) or 'embed' (iframe)
  * - `authorized`: true for first-party/authorized direct stream endpoints
  * - `origins`: allowed postMessage origins for embed providers
  */
 export const STREAM_PROVIDERS = [
+  {
+    id: 'cinesrc',
+    name: 'Cinesrc',
+    shortName: 'Cinesrc',
+    website: 'https://cinesrc.st/',
+    base: 'https://cinesrc.st/embed',
+    mode: 'embed',
+    authorized: false,
+    priority: 10,
+    timeoutMs: 12000,
+    origins: ['https://cinesrc.st'],
+    capabilities: {
+      movies: true,
+      tv: true,
+      resumeTime: true,
+      subtitles: false,
+      autoNext: true,
+      postMessageEvents: true,
+      errorEvents: true,
+    },
+  },
   {
     id: 'vidnest',
     name: 'Vidnest',
@@ -153,7 +174,7 @@ export const STREAM_PROVIDERS = [
   },
 ];
 
-export const DEFAULT_EMBED_PROVIDER_ID = 'vidnest';
+export const DEFAULT_EMBED_PROVIDER_ID = 'cinesrc';
 
 export function getProviderById(providerId) {
   return STREAM_PROVIDERS.find((p) => p.id === providerId) || null;
@@ -195,6 +216,75 @@ export function buildProviderEmbedUrl(providerId, mediaInput, options = {}) {
   let rawUrl = null;
 
   switch (provider.id) {
+    case 'cinesrc': {
+      if (!media.tmdbId) return null;
+      const params = new URLSearchParams();
+      let path = null;
+
+      if (media.type === 'movie') {
+        path = `/embed/movie/${encodeURIComponent(media.tmdbId)}`;
+      } else if (media.type === 'tv') {
+        if (!season || !episode) return null;
+        path = `/embed/tv/${encodeURIComponent(media.tmdbId)}`;
+        params.set('s', String(season));
+        params.set('e', String(episode));
+      } else {
+        return null;
+      }
+
+      const rawColor = typeof (options.color ?? options.primaryColor) === 'string'
+        ? (options.color ?? options.primaryColor).trim().replace(/^#/, '')
+        : '';
+      const hexColor = /^[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : 'e50914';
+      params.set('color', `#${hexColor}`);
+
+      if (typeof options.autoPlay === 'boolean') {
+        params.set('autoplay', String(options.autoPlay));
+      }
+      if (typeof options.muted === 'boolean') {
+        params.set('muted', String(options.muted));
+      }
+      if (isTv && typeof options.autoNext === 'boolean') {
+        params.set('autonext', String(options.autoNext));
+      }
+      if (typeof options.autoSkip === 'boolean') {
+        params.set('autoskip', String(options.autoSkip));
+      }
+      if (typeof options.controls === 'boolean') {
+        params.set('controls', String(options.controls));
+      }
+      if (Number.isInteger(options.seek) && options.seek >= 1 && options.seek <= 99) {
+        params.set('seek', String(options.seek));
+      }
+      if (startTime > 0) {
+        params.set('t', String(startTime));
+        if (typeof options.continuePrompt === 'boolean') {
+          params.set('continueprompt', String(options.continuePrompt));
+        }
+      }
+      if (typeof options.back === 'string') {
+        if (options.back === 'close') {
+          params.set('back', 'close');
+        } else {
+          const backCheck = parseAndValidateUrl(options.back);
+          if (backCheck.valid) params.set('back', backCheck.url);
+        }
+      }
+      if (typeof options.prioritize === 'boolean') {
+        params.set('prioritize', String(options.prioritize));
+      }
+      if (typeof options.lastServer === 'string' && /^[a-z0-9_-]{1,40}$/i.test(options.lastServer.trim())) {
+        params.set('lastserver', options.lastServer.trim());
+      }
+      if (typeof options.quality === 'string' && /^[a-z0-9]{2,12}$/i.test(options.quality.trim())) {
+        params.set('quality', options.quality.trim());
+      }
+
+      const query = params.toString();
+      rawUrl = query ? `https://cinesrc.st${path}?${query}` : `https://cinesrc.st${path}`;
+      break;
+    }
+
     case 'vidnest': {
       let path = null;
       if (media.type === 'movie') {
@@ -540,6 +630,40 @@ export function parseProviderMessage(event, activeProvider, media) {
   }
 
   if (!data || typeof data !== 'object') return null;
+
+  // Handle Cinesrc postMessage events (`cinesrc:*`)
+  if (typeof data.type === 'string' && data.type.startsWith('cinesrc:')) {
+    const eventName = data.type.slice('cinesrc:'.length).toLowerCase();
+    const rawTime = data.currentTime;
+    const currentTime =
+      typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime >= 0 && rawTime < 86400
+        ? rawTime
+        : null;
+    const rawDuration = data.duration;
+    const duration =
+      typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0 && rawDuration < 86400
+        ? rawDuration
+        : null;
+    const sRaw = Number(data.season);
+    const eRaw = Number(data.episode);
+    const season = Number.isInteger(sRaw) && sRaw >= 1 && sRaw <= 500 ? sRaw : null;
+    const episode = Number.isInteger(eRaw) && eRaw >= 1 && eRaw <= 5000 ? eRaw : null;
+    const progress =
+      currentTime !== null && duration !== null && duration > 0
+        ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
+        : null;
+
+    return {
+      event: eventName,
+      currentTime,
+      duration,
+      progress,
+      season,
+      episode,
+      internalNavigation: Boolean(data.internalNavigation),
+      error: eventName === 'error' && data.error ? String(data.error) : null,
+    };
+  }
 
   // Handle MEDIA_DATA payloads (e.g., Vidnest / compatible embeds storing keyed progress maps)
   if (data.type === 'MEDIA_DATA' && data.data && typeof data.data === 'object') {

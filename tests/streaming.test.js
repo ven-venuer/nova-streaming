@@ -122,6 +122,41 @@ describe('URL parsing, validation, and stream format detection', () => {
 
 // ── 2. Provider URL Building & Compatibility ──
 describe('Provider URL building and provider-specific compatibility', () => {
+  it('preserves exact provider roster order with Cinesrc first', () => {
+    const embedIds = STREAM_PROVIDERS.filter((p) => p.mode === 'embed').map((p) => p.id);
+    assert.deepEqual(embedIds.slice(0, 3), ['cinesrc', 'vidnest', 'vidlink']);
+  });
+
+  it('builds Cinesrc movie and TV embed URLs with documented query parameters', () => {
+    const movieUrl = buildProviderEmbedUrl(
+      'cinesrc',
+      { id: 1084242, type: 'movie' },
+      { seek: 15, muted: true, color: '#e50914', startTime: 120, continuePrompt: false }
+    );
+    assert.ok(movieUrl.startsWith('https://cinesrc.st/embed/movie/1084242?'));
+    assert.ok(movieUrl.includes('color=%23e50914'));
+    assert.ok(movieUrl.includes('seek=15'));
+    assert.ok(movieUrl.includes('muted=true'));
+    assert.ok(movieUrl.includes('t=120'));
+    assert.ok(movieUrl.includes('continueprompt=false'));
+
+    const tvUrl = buildProviderEmbedUrl(
+      'cinesrc',
+      { id: 1396, type: 'tv', season: 1, episode: 2 },
+      { autoPlay: true, autoNext: false, autoSkip: true }
+    );
+    assert.ok(tvUrl.startsWith('https://cinesrc.st/embed/tv/1396?'));
+    assert.ok(tvUrl.includes('s=1'));
+    assert.ok(tvUrl.includes('e=2'));
+    assert.ok(tvUrl.includes('autoplay=true'));
+    assert.ok(tvUrl.includes('autonext=false'));
+    assert.ok(tvUrl.includes('autoskip=true'));
+
+    // Rejects IMDb ID and unsupported anime type for Cinesrc
+    assert.equal(buildProviderEmbedUrl('cinesrc', { id: 'tt0903747', type: 'tv', season: 1, episode: 1 }), null);
+    assert.equal(buildProviderEmbedUrl('cinesrc', { anilistId: 16498, type: 'anime', episode: 1, subOrDub: 'sub' }), null);
+  });
+
   it('builds Vidnest movie, TV, anime, and animepahe embed URLs matching documented format', () => {
     assert.equal(
       buildProviderEmbedUrl('vidnest', { id: 324857, type: 'movie' }),
@@ -539,6 +574,37 @@ describe('Embed postMessage parsing and episode continuity', () => {
       parseProviderMessage(evt, vidlink, { mediaId: '11111', type: 'tv', season: 1, episode: 2 }),
       null
     );
+  });
+
+  it('parses Cinesrc postMessage events (ready, timeupdate, nextepisode, error) from https://cinesrc.st', () => {
+    const cinesrc = STREAM_PROVIDERS.find((p) => p.id === 'cinesrc');
+
+    const timeEvt = {
+      origin: 'https://cinesrc.st',
+      data: { type: 'cinesrc:timeupdate', currentTime: 95.5, duration: 2400 },
+    };
+    const parsedTime = parseProviderMessage(timeEvt, cinesrc, { mediaId: '1396', type: 'tv' });
+    assert.equal(parsedTime.event, 'timeupdate');
+    assert.equal(parsedTime.currentTime, 95.5);
+    assert.equal(parsedTime.duration, 2400);
+
+    const nextEvt = {
+      origin: 'https://cinesrc.st',
+      data: { type: 'cinesrc:nextepisode', season: 1, episode: 3, internalNavigation: true, source: 'auto' },
+    };
+    const parsedNext = parseProviderMessage(nextEvt, cinesrc, { mediaId: '1396', type: 'tv' });
+    assert.equal(parsedNext.event, 'nextepisode');
+    assert.equal(parsedNext.season, 1);
+    assert.equal(parsedNext.episode, 3);
+    assert.equal(parsedNext.internalNavigation, true);
+
+    const errEvt = {
+      origin: 'https://cinesrc.st',
+      data: { type: 'cinesrc:error', error: 'Stream unavailable' },
+    };
+    const parsedErr = parseProviderMessage(errEvt, cinesrc, { mediaId: '1396', type: 'tv' });
+    assert.equal(parsedErr.event, 'error');
+    assert.equal(parsedErr.error, 'Stream unavailable');
   });
 
   it('ignores postMessage events for providers that do not declare postMessageEvents support', () => {
