@@ -24,15 +24,24 @@ export function validateMediaContext(input) {
   }
 
   const isAnime = type === 'anime' || type === 'animepahe';
-  const rawId = isAnime ? (input.anilistId ?? input.id) : (input.tmdbId ?? input.id);
+  const rawId = isAnime ? (input.anilistId ?? input.malId ?? input.id) : (input.tmdbId ?? input.id);
   const mediaId = rawId !== undefined && rawId !== null ? String(rawId).trim() : '';
   if (isAnime) {
     if (!mediaId || !/^\d{1,12}$/.test(mediaId)) {
-      return { valid: false, media: null, error: `Invalid AniList ID: "${mediaId}".` };
+      return { valid: false, media: null, error: `Invalid anime ID: "${mediaId}".` };
     }
   } else if (!mediaId || !/^(tt\d{5,12}|\d{1,12})$/.test(mediaId)) {
     return { valid: false, media: null, error: `Invalid media ID: "${mediaId}".` };
   }
+
+  const rawAnilistId = input.anilistId !== undefined && input.anilistId !== null ? String(input.anilistId).trim() : '';
+  const rawMalId = input.malId !== undefined && input.malId !== null ? String(input.malId).trim() : '';
+  const anilistId = isAnime
+    ? (/^\d{1,12}$/.test(rawAnilistId) ? rawAnilistId : (!rawMalId ? mediaId : null))
+    : null;
+  const malId = isAnime
+    ? (/^\d{1,12}$/.test(rawMalId) ? rawMalId : (!rawAnilistId ? mediaId : null))
+    : null;
 
   let season = null;
   let episode = null;
@@ -72,7 +81,8 @@ export function validateMediaContext(input) {
     media: {
       mediaId,
       tmdbId: !isAnime && /^\d+$/.test(mediaId) ? mediaId : null,
-      anilistId: isAnime ? mediaId : null,
+      anilistId,
+      malId,
       imdbId: !isAnime ? (imdbId || (mediaId.startsWith('tt') ? mediaId : null)) : null,
       type,
       season,

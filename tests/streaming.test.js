@@ -182,6 +182,50 @@ describe('Provider URL building and provider-specific compatibility', () => {
     assert.equal(buildProviderEmbedUrl('vidnest', { id: 'tt0137523', type: 'movie' }), null);
   });
 
+  it('builds Vidlink movie, TV, and anime embed URLs with documented query parameters', () => {
+    const movieUrl = buildProviderEmbedUrl(
+      'vidlink',
+      { id: 786892, type: 'movie' },
+      { primaryColor: '#B20710', secondaryColor: '170000', iconColor: 'eefdec', icons: 'vid', autoPlay: true, startTime: 60 }
+    );
+    assert.ok(movieUrl.startsWith('https://vidlink.pro/movie/786892?'));
+    assert.ok(movieUrl.includes('primaryColor=B20710'));
+    assert.ok(movieUrl.includes('secondaryColor=170000'));
+    assert.ok(movieUrl.includes('iconColor=eefdec'));
+    assert.ok(movieUrl.includes('icons=vid'));
+    assert.ok(movieUrl.includes('autoplay=true'));
+    assert.ok(movieUrl.includes('startAt=60'));
+
+    const tvUrl = buildProviderEmbedUrl(
+      'vidlink',
+      { id: 94997, type: 'tv', season: 1, episode: 1 },
+      { autoNext: true, player: 'jw', subFile: 'https://example.com/subtitles.vtt', subLabel: 'English' }
+    );
+    assert.ok(tvUrl.startsWith('https://vidlink.pro/tv/94997/1/1?'));
+    assert.ok(tvUrl.includes('nextbutton=true'));
+    assert.ok(tvUrl.includes('player=jw'));
+    assert.ok(tvUrl.includes('sub_file=https%3A%2F%2Fexample.com%2Fsubtitles.vtt'));
+    assert.ok(tvUrl.includes('sub_label=English'));
+
+    const animeUrl = buildProviderEmbedUrl(
+      'vidlink',
+      { malId: 5, type: 'anime', episode: 1, subOrDub: 'sub' },
+      { fallback: true }
+    );
+    assert.ok(animeUrl.startsWith('https://vidlink.pro/anime/5/1/sub?'));
+    assert.ok(animeUrl.includes('fallback=true'));
+
+    // Rejects IMDb ID for Vidlink movie/tv and strips unsafe sub_file/fallback_url
+    assert.equal(buildProviderEmbedUrl('vidlink', { id: 'tt0137523', type: 'movie' }), null);
+    const unsafeSub = buildProviderEmbedUrl(
+      'vidlink',
+      { id: 786892, type: 'movie' },
+      { subFile: 'javascript:alert(1)', fallbackUrl: 'http://insecure.example.com/fb' }
+    );
+    assert.ok(!unsafeSub.includes('sub_file='));
+    assert.ok(!unsafeSub.includes('fallback_url='));
+  });
+
   it('returns null instead of silently falling back when given a direct or unknown provider', () => {
     assert.equal(buildProviderEmbedUrl('nova_native', { id: 550, type: 'movie' }), null);
     assert.equal(buildProviderEmbedUrl('nonexistent', { id: 550, type: 'movie' }), null);
@@ -463,6 +507,36 @@ describe('Embed postMessage parsing and episode continuity', () => {
     // Mismatched media ID is ignored
     assert.equal(
       parseProviderMessage(mediaDataEvt, vidnest, { mediaId: '99999', type: 'tv', season: 1, episode: 1 }),
+      null
+    );
+  });
+
+  it('parses Vidlink PLAYER_EVENT (with mtmdbId) and MEDIA_DATA from https://vidlink.pro', () => {
+    const vidlink = STREAM_PROVIDERS.find((p) => p.id === 'vidlink');
+    const evt = {
+      origin: 'https://vidlink.pro',
+      data: {
+        type: 'PLAYER_EVENT',
+        data: {
+          event: 'seeked',
+          currentTime: 210,
+          duration: 3600,
+          mtmdbId: 94997,
+          mediaType: 'tv',
+          season: 1,
+          episode: 2,
+        },
+      },
+    };
+    const parsed = parseProviderMessage(evt, vidlink, { mediaId: '94997', type: 'tv', season: 1, episode: 2 });
+    assert.equal(parsed.event, 'seeked');
+    assert.equal(parsed.currentTime, 210);
+    assert.equal(parsed.season, 1);
+    assert.equal(parsed.episode, 2);
+
+    // Mismatched mtmdbId is rejected
+    assert.equal(
+      parseProviderMessage(evt, vidlink, { mediaId: '11111', type: 'tv', season: 1, episode: 2 }),
       null
     );
   });

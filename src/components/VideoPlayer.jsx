@@ -963,11 +963,17 @@ export default function VideoPlayer() {
       });
       if (!parsed) return;
 
-      if (parsed.event === 'media_data' && parsed.rawMediaData && currentProvider.id === 'vidnest') {
-        try {
-          localStorage.setItem('vidNestProgress', JSON.stringify(parsed.rawMediaData));
-        } catch {
-          // Ignore storage quota errors
+      if (parsed.event === 'media_data' && parsed.rawMediaData) {
+        const storageKey =
+          currentProvider.id === 'vidnest' ? 'vidNestProgress'
+          : currentProvider.id === 'vidlink' ? 'vidLinkProgress'
+          : null;
+        if (storageKey) {
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(parsed.rawMediaData));
+          } catch {
+            // Ignore storage quota errors
+          }
         }
       }
 

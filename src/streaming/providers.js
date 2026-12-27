@@ -78,7 +78,7 @@ const VIDNEST_TV_ONLY_CONTROLS = new Set(['prevepisode', 'nextepisode']);
  * Roster order for embed providers:
  *   1. Cinesrc / Vidcore (pending supplied embed docs)
  *   2. Vidnest (https://vidnest.fun/)
- *   3. Vidlink (pending supplied embed docs)
+ *   3. Vidlink (https://vidlink.pro/)
  *   4. Vidly (pending supplied embed docs)
  *   5. Vidbolt (pending supplied embed docs)
  *
@@ -106,6 +106,27 @@ export const STREAM_PROVIDERS = [
       resumeTime: true,
       subtitles: false,
       autoNext: false,
+      postMessageEvents: true,
+    },
+  },
+  {
+    id: 'vidlink',
+    name: 'Vidlink',
+    shortName: 'Vidlink',
+    website: 'https://vidlink.pro/',
+    base: 'https://vidlink.pro',
+    mode: 'embed',
+    authorized: false,
+    priority: 30,
+    timeoutMs: 12000,
+    origins: ['https://vidlink.pro'],
+    capabilities: {
+      movies: true,
+      tv: true,
+      anime: true,
+      resumeTime: true,
+      subtitles: true,
+      autoNext: true,
       postMessageEvents: true,
     },
   },
@@ -228,6 +249,82 @@ export function buildProviderEmbedUrl(providerId, mediaInput, options = {}) {
 
       const query = params.toString();
       rawUrl = query ? `https://vidnest.fun${path}?${query}` : `https://vidnest.fun${path}`;
+      break;
+    }
+
+    case 'vidlink': {
+      let path = null;
+      if (media.type === 'movie') {
+        if (!media.tmdbId) return null;
+        path = `/movie/${encodeURIComponent(media.tmdbId)}`;
+      } else if (media.type === 'tv') {
+        if (!media.tmdbId || !season || !episode) return null;
+        path = `/tv/${encodeURIComponent(media.tmdbId)}/${season}/${episode}`;
+      } else if (media.type === 'anime') {
+        if (!media.malId || !episode || !media.subOrDub) return null;
+        path = `/anime/${encodeURIComponent(media.malId)}/${episode}/${encodeURIComponent(media.subOrDub)}`;
+      } else {
+        return null;
+      }
+
+      const params = new URLSearchParams();
+      const normalizeHex = (val) => {
+        if (typeof val !== 'string') return null;
+        const cleaned = val.trim().replace(/^#/, '');
+        return /^[0-9a-fA-F]{6}$/.test(cleaned) ? cleaned : null;
+      };
+
+      const primaryColor = normalizeHex(options.primaryColor ?? options.color) || 'e50914';
+      params.set('primaryColor', primaryColor);
+
+      const secondaryColor = normalizeHex(options.secondaryColor);
+      if (secondaryColor) params.set('secondaryColor', secondaryColor);
+
+      const iconColor = normalizeHex(options.iconColor);
+      if (iconColor) params.set('iconColor', iconColor);
+
+      if (options.icons === 'vid' || options.icons === 'default') {
+        params.set('icons', options.icons);
+      }
+      if (options.player === 'jw' || options.player === 'default') {
+        params.set('player', options.player);
+      }
+      if (typeof options.title === 'boolean') {
+        params.set('title', String(options.title));
+      }
+      if (typeof options.poster === 'boolean') {
+        params.set('poster', String(options.poster));
+      }
+      if (typeof options.autoPlay === 'boolean') {
+        params.set('autoplay', String(options.autoPlay));
+      }
+      if (isTv && typeof options.autoNext === 'boolean') {
+        params.set('nextbutton', String(options.autoNext));
+      }
+      if (startTime > 0) {
+        params.set('startAt', String(startTime));
+      }
+      if (typeof options.subFile === 'string') {
+        const subCheck = parseAndValidateUrl(options.subFile);
+        if (subCheck.valid) {
+          params.set('sub_file', subCheck.url);
+          if (typeof options.subLabel === 'string' && options.subLabel.trim()) {
+            params.set('sub_label', options.subLabel.trim().slice(0, 64));
+          }
+        }
+      }
+      if (typeof options.fallbackUrl === 'string') {
+        const fbCheck = parseAndValidateUrl(options.fallbackUrl);
+        if (fbCheck.valid) {
+          params.set('fallback_url', fbCheck.url);
+        }
+      }
+      if (media.type === 'anime' && options.fallback === true) {
+        params.set('fallback', 'true');
+      }
+
+      const query = params.toString();
+      rawUrl = query ? `https://vidlink.pro${path}?${query}` : `https://vidlink.pro${path}`;
       break;
     }
 
@@ -520,7 +617,7 @@ export function parseProviderMessage(event, activeProvider, media) {
     : (data.data && typeof data.data === 'object' ? data.data : data);
 
   // If payload includes a media ID, ensure it matches the currently playing title
-  const payloadId = payload.id ?? data.id;
+  const payloadId = payload.id ?? payload.mtmdbId ?? data.id;
   if (payloadId !== undefined && payloadId !== null && media?.mediaId) {
     if (String(payloadId).trim() !== String(media.mediaId).trim()) {
       return null;
