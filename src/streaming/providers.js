@@ -80,7 +80,7 @@ const VIDNEST_TV_ONLY_CONTROLS = new Set(['prevepisode', 'nextepisode']);
  *   2. Vidnest (https://vidnest.fun/)
  *   3. Vidlink (https://vidlink.pro/)
  *   4. Vidly (pending embed docs — site blanked in browser)
- *   5. Vidbolt (pending integration)
+ *   5. Vidbolt (https://vidbolt.xyz/)
  *
  * - `mode`: 'direct' (resolved to HLS/MP4 for NovaPlayer) or 'embed' (iframe)
  * - `authorized`: true for first-party/authorized direct stream endpoints
@@ -148,6 +148,27 @@ export const STREAM_PROVIDERS = [
       resumeTime: true,
       subtitles: true,
       autoNext: true,
+      postMessageEvents: true,
+    },
+  },
+  {
+    id: 'vidbolt',
+    name: 'Vidbolt',
+    shortName: 'Vidbolt',
+    website: 'https://vidbolt.xyz/',
+    base: 'https://vidbolt.xyz',
+    mode: 'embed',
+    authorized: false,
+    priority: 50,
+    timeoutMs: 12000,
+    origins: ['https://vidbolt.xyz'],
+    capabilities: {
+      movies: true,
+      tv: true,
+      anime: true,
+      resumeTime: true,
+      subtitles: false,
+      autoNext: false,
       postMessageEvents: true,
     },
   },
@@ -418,6 +439,74 @@ export function buildProviderEmbedUrl(providerId, mediaInput, options = {}) {
       break;
     }
 
+    case 'vidbolt': {
+      let path = null;
+      if (media.type === 'movie') {
+        if (!media.tmdbId) return null;
+        path = `/movie/${encodeURIComponent(media.tmdbId)}`;
+      } else if (media.type === 'tv') {
+        if (!media.tmdbId || !season || !episode) return null;
+        path = `/tv/${encodeURIComponent(media.tmdbId)}/${season}/${episode}`;
+      } else if (media.type === 'anime') {
+        if (!episode) return null;
+        const useMal = options.idType === 'mal' || (!media.anilistId && Boolean(media.malId));
+        if (useMal) {
+          if (!media.malId) return null;
+          path = `/anime/mal/${encodeURIComponent(media.malId)}/${episode}`;
+        } else {
+          if (!media.anilistId) return null;
+          path = `/anime/${encodeURIComponent(media.anilistId)}/${episode}`;
+        }
+      } else {
+        return null;
+      }
+
+      const params = new URLSearchParams();
+      const rawTheme = typeof (options.theme ?? options.color) === 'string'
+        ? (options.theme ?? options.color).trim().replace(/^#/, '')
+        : '';
+      if (/^[0-9a-fA-F]{6}$/.test(rawTheme) || /^[a-zA-Z]{3,20}$/.test(rawTheme)) {
+        params.set('theme', rawTheme);
+      } else {
+        params.set('theme', 'e50914');
+      }
+
+      if (startTime > 0) {
+        params.set('startAt', String(startTime));
+      }
+      if (typeof options.autoPlay === 'boolean') {
+        params.set('autoPlay', String(options.autoPlay));
+      }
+      if (typeof options.audio === 'string' && /^[a-z0-9 _-]{1,32}$/i.test(options.audio.trim())) {
+        params.set('audio', options.audio.trim());
+      }
+      if (typeof options.title === 'boolean') {
+        params.set('title', String(options.title));
+      }
+      if (typeof options.poster === 'boolean') {
+        params.set('poster', String(options.poster));
+      }
+      if (typeof options.hideServer === 'boolean') {
+        params.set('hideServer', String(options.hideServer));
+      }
+      if (typeof options.fullscreenButton === 'boolean') {
+        params.set('fullscreenButton', String(options.fullscreenButton));
+      }
+      if (typeof options.landscape === 'boolean') {
+        params.set('landscape', String(options.landscape));
+      }
+      if ((isTv || media.type === 'anime') && typeof options.nextEpisodeButton === 'boolean') {
+        params.set('nextEpisodeButton', String(options.nextEpisodeButton));
+      }
+      if ((isTv || media.type === 'anime') && typeof options.episodesButton === 'boolean') {
+        params.set('episodesButton', String(options.episodesButton));
+      }
+
+      const query = params.toString();
+      rawUrl = query ? `https://vidbolt.xyz${path}?${query}` : `https://vidbolt.xyz${path}`;
+      break;
+    }
+
     default:
       return null;
   }
@@ -662,6 +751,33 @@ export function parseProviderMessage(event, activeProvider, media) {
       episode,
       internalNavigation: Boolean(data.internalNavigation),
       error: eventName === 'error' && data.error ? String(data.error) : null,
+    };
+  }
+
+  // Handle Vidbolt postMessage events (`ready`, `play`, `pause`, `timeupdate`, `durationchange`, `ended`)
+  if (activeProvider.id === 'vidbolt' && typeof data.type === 'string') {
+    const eventName = data.type.toLowerCase();
+    const allowedEvents = new Set(['ready', 'play', 'pause', 'timeupdate', 'durationchange', 'ended']);
+    if (!allowedEvents.has(eventName)) return null;
+
+    const rawTime = data.time;
+    const currentTime =
+      typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime >= 0 && rawTime < 86400
+        ? rawTime
+        : null;
+    const rawDuration = data.duration;
+    const duration =
+      typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0 && rawDuration < 86400
+        ? rawDuration
+        : null;
+
+    return {
+      event: eventName,
+      currentTime,
+      duration,
+      progress: null,
+      season: null,
+      episode: null,
     };
   }
 

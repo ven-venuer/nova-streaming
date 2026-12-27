@@ -124,7 +124,7 @@ describe('URL parsing, validation, and stream format detection', () => {
 describe('Provider URL building and provider-specific compatibility', () => {
   it('preserves exact provider roster order with Cinesrc first', () => {
     const embedIds = STREAM_PROVIDERS.filter((p) => p.mode === 'embed').map((p) => p.id);
-    assert.deepEqual(embedIds.slice(0, 3), ['cinesrc', 'vidnest', 'vidlink']);
+    assert.deepEqual(embedIds, ['cinesrc', 'vidnest', 'vidlink', 'vidbolt']);
   });
 
   it('builds Cinesrc movie and TV embed URLs with documented query parameters', () => {
@@ -259,6 +259,37 @@ describe('Provider URL building and provider-specific compatibility', () => {
     );
     assert.ok(!unsafeSub.includes('sub_file='));
     assert.ok(!unsafeSub.includes('fallback_url='));
+  });
+
+  it('builds Vidbolt movie, TV, AniList anime, and MAL anime embed URLs with documented query params', () => {
+    const movieUrl = buildProviderEmbedUrl(
+      'vidbolt',
+      { id: 1007757, type: 'movie' },
+      { theme: 'e50914', autoPlay: true, audio: 'hindi', startTime: 120 }
+    );
+    assert.ok(movieUrl.startsWith('https://vidbolt.xyz/movie/1007757?'));
+    assert.ok(movieUrl.includes('theme=e50914'));
+    assert.ok(movieUrl.includes('autoPlay=true'));
+    assert.ok(movieUrl.includes('audio=hindi'));
+    assert.ok(movieUrl.includes('startAt=120'));
+
+    const tvUrl = buildProviderEmbedUrl(
+      'vidbolt',
+      { id: 1399, type: 'tv', season: 1, episode: 1 },
+      { nextEpisodeButton: false, episodesButton: false }
+    );
+    assert.ok(tvUrl.startsWith('https://vidbolt.xyz/tv/1399/1/1?'));
+    assert.ok(tvUrl.includes('nextEpisodeButton=false'));
+    assert.ok(tvUrl.includes('episodesButton=false'));
+
+    const anilistUrl = buildProviderEmbedUrl('vidbolt', { anilistId: 16498, type: 'anime', episode: 1 });
+    assert.ok(anilistUrl.startsWith('https://vidbolt.xyz/anime/16498/1?'));
+
+    const malUrl = buildProviderEmbedUrl('vidbolt', { malId: 53149, type: 'anime', episode: 1 });
+    assert.ok(malUrl.startsWith('https://vidbolt.xyz/anime/mal/53149/1?'));
+
+    // Rejects IMDb ID on Vidbolt movie/tv
+    assert.equal(buildProviderEmbedUrl('vidbolt', { id: 'tt0944947', type: 'tv', season: 1, episode: 1 }), null);
   });
 
   it('returns null instead of silently falling back when given a direct or unknown provider', () => {
@@ -605,6 +636,32 @@ describe('Embed postMessage parsing and episode continuity', () => {
     const parsedErr = parseProviderMessage(errEvt, cinesrc, { mediaId: '1396', type: 'tv' });
     assert.equal(parsedErr.event, 'error');
     assert.equal(parsedErr.error, 'Stream unavailable');
+  });
+
+  it('parses Vidbolt postMessage events (ready, timeupdate, durationchange, ended) from https://vidbolt.xyz', () => {
+    const vidbolt = STREAM_PROVIDERS.find((p) => p.id === 'vidbolt');
+
+    const timeEvt = {
+      origin: 'https://vidbolt.xyz',
+      data: { type: 'timeupdate', time: 245.2 },
+    };
+    const parsedTime = parseProviderMessage(timeEvt, vidbolt, { mediaId: '1007757', type: 'movie' });
+    assert.equal(parsedTime.event, 'timeupdate');
+    assert.equal(parsedTime.currentTime, 245.2);
+
+    const durEvt = {
+      origin: 'https://vidbolt.xyz',
+      data: { type: 'durationchange', duration: 7200 },
+    };
+    const parsedDur = parseProviderMessage(durEvt, vidbolt, { mediaId: '1007757', type: 'movie' });
+    assert.equal(parsedDur.event, 'durationchange');
+    assert.equal(parsedDur.duration, 7200);
+
+    const endedEvt = {
+      origin: 'https://vidbolt.xyz',
+      data: { type: 'ended' },
+    };
+    assert.equal(parseProviderMessage(endedEvt, vidbolt, { mediaId: '1007757', type: 'movie' }).event, 'ended');
   });
 
   it('ignores postMessage events for providers that do not declare postMessageEvents support', () => {
