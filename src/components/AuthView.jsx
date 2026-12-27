@@ -176,9 +176,9 @@ export default function AuthView({ onLogin }) {
 
   return (
     <div style={{
-      minHeight: '100vh', background: 'var(--bg-void)', display: 'flex',
+      minHeight: '100dvh', background: 'var(--bg-void)', display: 'flex',
       alignItems: 'center', justifyContent: 'center',
-      padding: 'calc(var(--nav-height) + 20px) 16px 40px',
+      padding: 'calc(var(--nav-height) + 16px) 16px max(24px, env(safe-area-inset-bottom, 0px))',
       backgroundImage: 'radial-gradient(ellipse at 50% 0%, var(--accent-soft) 0%, transparent 60%)',
     }}>
       <motion.div

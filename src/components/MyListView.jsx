@@ -1,8 +1,9 @@
 import React, { useContext, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Film, Clock, History, Play, X, Trash2, Tv } from 'lucide-react';
+import { Film, Clock, History, Play, Info, X, Trash2, Tv } from 'lucide-react';
 import { AppContext } from '../App.jsx';
 import { TitleCard } from './ContentRow.jsx';
+import { getPlaybackPosition } from '../streaming/playbackState.js';
 
 function timeAgo(ts) {
   const diff = Date.now() - ts;
@@ -19,11 +20,30 @@ function timeAgo(ts) {
   return new Date(ts).toLocaleDateString();
 }
 
-function HistoryCard({ entry, onResume, onRemove }) {
+function formatRemaining(pos) {
+  if (!pos) return null;
+  if (pos.duration > 0 && pos.currentTime >= 0) {
+    const minsLeft = Math.max(1, Math.round((pos.duration - pos.currentTime) / 60));
+    return `${minsLeft}m left`;
+  }
+  if (pos.progress > 0) return `${Math.round(pos.progress)}%`;
+  return null;
+}
+
+function HistoryCard({ entry, onResume, onDetails, onRemove }) {
   const [imgError, setImgError] = useState(false);
   const src = entry.poster || entry.backdrop;
+  const pos = getPlaybackPosition({
+    mediaId: entry.id,
+    type: entry.type,
+    season: entry.season || 1,
+    episode: entry.episode || 1,
+  });
+  const progressPct = pos?.progress ? Math.min(100, Math.max(2, pos.progress)) : 0;
+  const remaining = formatRemaining(pos);
 
   const handleKeyDown = (e) => {
+    if (e.target !== e.currentTarget) return;
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       onResume();
@@ -84,16 +104,36 @@ function HistoryCard({ entry, onResume, onRemove }) {
         >
           <X size={14} />
         </button>
+
+        {progressPct > 0 && (
+          <div className="cw-progress-track" aria-label={`${Math.round(progressPct)}% watched`}>
+            <div className="cw-progress-fill" style={{ width: `${progressPct}%` }} />
+          </div>
+        )}
       </div>
 
-      <div style={{ padding: '10px 10px 12px' }}>
-        <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {entry.title}
+      <div style={{ padding: '10px 10px 12px', display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {entry.title}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 4 }}>
+            <Clock size={11} style={{ flexShrink: 0 }} />
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {remaining ? `${remaining} · ` : ''}{timeAgo(entry.watchedAt)}
+            </span>
+          </div>
         </div>
-        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 4 }}>
-          <Clock size={11} />
-          {timeAgo(entry.watchedAt)}
-        </div>
+
+        <button
+          type="button"
+          className="cw-action-btn"
+          aria-label={`More info about ${entry.title}`}
+          title="Details"
+          onClick={e => { e.stopPropagation(); onDetails(); }}
+        >
+          <Info size={14} />
+        </button>
       </div>
     </motion.div>
   );
@@ -107,10 +147,17 @@ const TABS = [
 
 export default function MyListView() {
   const {
-    allTitles, myListItems, setCurrentView,
+    allTitles, myListItems, setCurrentView, setSelectedTitle,
     watchHistory, removeFromHistory, clearHistory, playTitle,
+    myListTab, setMyListTab,
   } = useContext(AppContext);
-  const [activeTab, setActiveTab] = useState('mylist');
+  const [localTab, setLocalTab] = useState('mylist');
+
+  const activeTab = setMyListTab ? (myListTab || 'mylist') : localTab;
+  const setActiveTab = (tab) => {
+    if (setMyListTab) setMyListTab(tab);
+    else setLocalTab(tab);
+  };
 
   const listItems = myListItems || [];
 
@@ -124,16 +171,23 @@ export default function MyListView() {
     }
   }
 
-  const handleResume = (entry) => {
-    const item = allTitles.find(t => (t.tmdbId || t.id) === entry.id) || {
+  const resolveTitle = (entry) => (
+    allTitles.find(t => (t.tmdbId || t.id) === entry.id) || {
       id: entry.id,
       tmdbId: entry.id,
       type: entry.type,
       title: entry.title,
       poster: entry.poster,
       backdrop: entry.backdrop,
-    };
-    playTitle(item, entry.season || 1, entry.episode || 1);
+    }
+  );
+
+  const handleResume = (entry) => {
+    playTitle(resolveTitle(entry), entry.season || 1, entry.episode || 1);
+  };
+
+  const handleDetails = (entry) => {
+    setSelectedTitle(resolveTitle(entry));
   };
 
   const handleClearAll = () => {
@@ -259,7 +313,8 @@ export default function MyListView() {
                       key={`${entry.id}-${entry.season}-${entry.episode}`}
                       entry={entry}
                       onResume={() => handleResume(entry)}
-                      onRemove={() => removeFromHistory(entry.id, entry.season, entry.episode)}
+                      onDetails={() => handleDetails(entry)}
+                      onRemove={() => removeFromHistory(entry.id)}
                     />
                   ))}
                 </AnimatePresence>
@@ -304,6 +359,7 @@ export default function MyListView() {
                         key={`${entry.id}-${entry.season}-${entry.episode}-${entry.watchedAt}`}
                         entry={entry}
                         onResume={() => handleResume(entry)}
+                        onDetails={() => handleDetails(entry)}
                         onRemove={() => removeFromHistory(entry.id, entry.season, entry.episode)}
                       />
                     ))}

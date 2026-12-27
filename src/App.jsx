@@ -10,6 +10,7 @@ import AccountView from './components/AccountView.jsx';
 import SettingsView from './components/SettingsView.jsx';
 import DetailModal from './components/DetailModal.jsx';
 import VideoPlayer from './components/VideoPlayer.jsx';
+import SearchOverlay from './components/SearchOverlay.jsx';
 import {
   fetchTrending, fetchPopularMovies, fetchTopRatedMovies, fetchUpcomingMovies,
   fetchNowPlayingMovies, fetchPopularTV, fetchTopRatedTV, fetchAiringTodayTV,
@@ -92,7 +93,7 @@ function extractMinimalMeta(item) {
   };
 }
 
-const VALID_VIEWS = ['home', 'movies', 'shows', 'series', 'filipino', 'kdrama', 'anime', 'mylist', 'account', 'settings', 'login', 'register'];
+const VALID_VIEWS = ['home', 'movies', 'shows', 'series', 'filipino', 'kdrama', 'anime', 'mylist', 'account', 'settings', 'login', 'register', 'auth'];
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -152,7 +153,7 @@ export default function App() {
   // ── App state ──
   const [currentView, setCurrentView] = useState(() => {
     const path = window.location.pathname.substring(1);
-    if (VALID_VIEWS.includes(path)) return path === 'register' ? 'login' : path;
+    if (VALID_VIEWS.includes(path)) return path === 'register' || path === 'auth' ? 'login' : path;
     if (path === '') return localStorage.getItem('nova-last-view') || 'home';
     return 'home';
   });
@@ -165,7 +166,8 @@ export default function App() {
   const [playerTitle, setPlayerTitle] = useState(null);
   const [playerSeason, setPlayerSeason] = useState(1);
   const [playerEpisode, setPlayerEpisode] = useState(1);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [myListTab, setMyListTab] = useState('mylist');
   const [catalog, setCatalog] = useState({
     trending: [], popularMovies: [], topRatedMovies: [], upcoming: [], nowPlaying: [],
     popularTV: [], topRatedTV: [], airingToday: [],
@@ -173,9 +175,43 @@ export default function App() {
   });
   const [loading, setLoading] = useState(true);
 
+  // ── Centralized body scroll lock (DetailModal, VideoPlayer, SearchOverlay) ──
+  const isScrollLocked = Boolean(selectedTitle || playerTitle || searchOpen);
+  useEffect(() => {
+    document.body.style.overflow = isScrollLocked ? 'hidden' : '';
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [isScrollLocked]);
+
+  // ── Global keyboard shortcuts for SearchOverlay (Cmd/Ctrl+K or /) ──
+  useEffect(() => {
+    const handleGlobalKeyDown = (e) => {
+      if (playerTitle) return;
+      const target = e.target;
+      const tag = target?.tagName?.toLowerCase();
+      const isEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (isEditable && !searchOpen) return;
+        e.preventDefault();
+        setSearchOpen(prev => !prev);
+        return;
+      }
+
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !isEditable) {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [playerTitle, searchOpen]);
+
   // ── User-scoped data ──
   const dataOwner = currentUser?.username || null;
   const syncReadyRef = useRef(false);
+  const [loadedOwner, setLoadedOwner] = useState(dataOwner);
 
   const [myList, setMyList] = useState(() => readJson(userKey(dataOwner, 'mylist'), []));
   const [myListMeta, setMyListMeta] = useState(() => readJson(userKey(dataOwner, 'mylist-meta'), {}));
@@ -184,7 +220,7 @@ export default function App() {
   const [userProfile, setUserProfile] = useState(() => readJson(userKey(dataOwner, 'profile'), null));
   const [reactions, setReactions] = useState(() => readJson(userKey(dataOwner, 'reactions'), {}));
 
-  // Reload local user data when switching accounts (suppress cloud sync during switch)
+  // Reload local user data when switching accounts (suppress cloud sync & stale writes during switch)
   const prevOwnerRef = useRef(dataOwner);
   useEffect(() => {
     if (prevOwnerRef.current !== dataOwner) {
@@ -197,6 +233,7 @@ export default function App() {
       setUserSettings(readJson(userKey(dataOwner, 'settings'), null));
       setUserProfile(readJson(userKey(dataOwner, 'profile'), null));
       setReactions(readJson(userKey(dataOwner, 'reactions'), {}));
+      setLoadedOwner(dataOwner);
       if (!dataOwner) {
         syncReadyRef.current = true;
       }
@@ -253,8 +290,9 @@ export default function App() {
     applyAccentColor(userSettings?.accentColor || 'red');
   }, [userSettings]);
 
-  // Persist locally & sync to cloud only after hydration completes (no stale closures!)
+  // Persist locally & sync to cloud only after owner switch & hydration settle (no stale overwrites!)
   useEffect(() => {
+    if (loadedOwner !== dataOwner) return;
     try { localStorage.setItem(userKey(dataOwner, 'mylist'), JSON.stringify(myList)); } catch {}
     try { localStorage.setItem(userKey(dataOwner, 'history'), JSON.stringify(watchHistory)); } catch {}
     if (userSettings) {
@@ -266,15 +304,17 @@ export default function App() {
     if (dataOwner && syncReadyRef.current) {
       syncToCloud(dataOwner, myList, watchHistory, userSettings, userProfile);
     }
-  }, [dataOwner, myList, watchHistory, userSettings, userProfile]);
+  }, [dataOwner, loadedOwner, myList, watchHistory, userSettings, userProfile]);
 
   useEffect(() => {
+    if (loadedOwner !== dataOwner) return;
     try { localStorage.setItem(userKey(dataOwner, 'mylist-meta'), JSON.stringify(myListMeta)); } catch {}
-  }, [dataOwner, myListMeta]);
+  }, [dataOwner, loadedOwner, myListMeta]);
 
   useEffect(() => {
+    if (loadedOwner !== dataOwner) return;
     try { localStorage.setItem(userKey(dataOwner, 'reactions'), JSON.stringify(reactions)); } catch {}
-  }, [dataOwner, reactions]);
+  }, [dataOwner, loadedOwner, reactions]);
 
   // ── Watch History helpers ──
   const addToHistory = useCallback((item, season, episode, provider) => {
@@ -298,7 +338,11 @@ export default function App() {
   }, []);
 
   const removeFromHistory = useCallback((id, season, episode) => {
-    setWatchHistory(prev => prev.filter(h => !(h.id === id && h.season === season && h.episode === episode)));
+    setWatchHistory(prev => prev.filter(h => {
+      if (h.id !== id) return true;
+      if (season === undefined) return false;
+      return !(h.season === season && h.episode === episode);
+    }));
   }, []);
 
   const clearHistory = useCallback(() => setWatchHistory([]), []);
@@ -349,7 +393,7 @@ export default function App() {
     setCurrentUser(null);
     setPlayerTitle(null);
     setSelectedTitle(null);
-    setSearchQuery('');
+    setSearchOpen(false);
     setCurrentView('home');
   }
 
@@ -427,62 +471,6 @@ export default function App() {
     addToHistory(item, s, e);
   }, [addToHistory]);
 
-  // ── URL Syncing ──
-  const isInitialMount = useRef(true);
-  useEffect(() => {
-    if (isInitialMount.current) {
-      isInitialMount.current = false;
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('play')) return;
-    }
-
-    const targetUrl = playerTitle
-      ? `/?play=${playerTitle.type}&id=${playerTitle.tmdbId || playerTitle.id}&s=${playerSeason}&e=${playerEpisode}`
-      : (currentView === 'home' ? '/' : `/${currentView}`);
-
-    const currentUrl = window.location.pathname + window.location.search;
-    if (currentUrl !== targetUrl) {
-      window.history.pushState({ player: Boolean(playerTitle) }, '', targetUrl);
-    }
-  }, [playerTitle, playerSeason, playerEpisode, currentView]);
-
-  useEffect(() => {
-    const handlePopState = () => {
-      const params = new URLSearchParams(window.location.search);
-      if (!params.get('play')) {
-        setPlayerTitle(null);
-      }
-      const path = window.location.pathname.substring(1);
-      if (VALID_VIEWS.includes(path)) {
-        setCurrentView(path === 'register' ? 'login' : path);
-      } else if (path === '') {
-        setCurrentView('home');
-      }
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
-
-  // ── Deep linking on mount (validated) ──
-  useEffect(() => {
-    const deepLink = parsePlaybackDeepLink(window.location.search);
-    if (!deepLink) return;
-
-    async function loadDirectLink() {
-      try {
-        const details = deepLink.type === 'tv'
-          ? await fetchTVDetails(deepLink.id)
-          : await fetchMovieDetails(deepLink.id);
-        setPlayerTitle(details);
-        setPlayerSeason(deepLink.season);
-        setPlayerEpisode(deepLink.episode);
-      } catch (err) {
-        console.error('Failed to load direct link', err);
-      }
-    }
-    loadDirectLink();
-  }, []);
-
   // Collect all unique catalog titles
   const allTitles = useMemo(() => {
     const map = new Map();
@@ -491,6 +479,197 @@ export default function App() {
     });
     return Array.from(map.values());
   }, [catalog]);
+
+  // Refs for latest state inside popstate listener
+  const playerTitleRef = useRef(playerTitle);
+  playerTitleRef.current = playerTitle;
+  const selectedTitleRef = useRef(selectedTitle);
+  selectedTitleRef.current = selectedTitle;
+  const allTitlesRef = useRef(allTitles);
+  allTitlesRef.current = allTitles;
+  const skipNextHistorySyncRef = useRef(false);
+
+  // ── URL Syncing (Player, DetailModal, Views, Episode replaceState) ──
+  const isInitialMount = useRef(true);
+  const prevHistoryRef = useRef({ playerId: null, selectedId: null, view: currentView });
+
+  useEffect(() => {
+    const currentPlayerId = playerTitle ? (playerTitle.tmdbId || playerTitle.id) : null;
+    const currentSelectedId = selectedTitle ? (selectedTitle.tmdbId || selectedTitle.id) : null;
+
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('play') || params.get('title')) {
+        prevHistoryRef.current = { playerId: currentPlayerId, selectedId: currentSelectedId, view: currentView };
+        return;
+      }
+      const initialTarget = currentView === 'home' ? '/' : `/${currentView}`;
+      const currentUrl = window.location.pathname + window.location.search;
+      if (currentUrl !== initialTarget) {
+        window.history.replaceState({ view: currentView }, '', initialTarget);
+      }
+      prevHistoryRef.current = { playerId: currentPlayerId, selectedId: currentSelectedId, view: currentView };
+      return;
+    }
+
+    if (skipNextHistorySyncRef.current) {
+      skipNextHistorySyncRef.current = false;
+      prevHistoryRef.current = { playerId: currentPlayerId, selectedId: currentSelectedId, view: currentView };
+      return;
+    }
+
+    const targetUrl = playerTitle
+      ? `/?play=${playerTitle.type}&id=${currentPlayerId}&s=${playerSeason}&e=${playerEpisode}`
+      : selectedTitle
+        ? `/?title=${selectedTitle.type}&id=${currentSelectedId}`
+        : (currentView === 'home' ? '/' : `/${currentView}`);
+
+    const currentUrl = window.location.pathname + window.location.search;
+    if (currentUrl !== targetUrl) {
+      const isEpisodeSwitch = Boolean(
+        playerTitle
+        && prevHistoryRef.current.playerId !== null
+        && String(prevHistoryRef.current.playerId) === String(currentPlayerId)
+      );
+      const stateObj = { player: Boolean(playerTitle), title: Boolean(selectedTitle), view: currentView };
+      if (isEpisodeSwitch) {
+        window.history.replaceState(stateObj, '', targetUrl);
+      } else {
+        window.history.pushState(stateObj, '', targetUrl);
+      }
+    }
+
+    prevHistoryRef.current = { playerId: currentPlayerId, selectedId: currentSelectedId, view: currentView };
+  }, [playerTitle, playerSeason, playerEpisode, selectedTitle, currentView]);
+
+  useEffect(() => {
+    const syncViewFromPath = () => {
+      const path = window.location.pathname.substring(1);
+      if (VALID_VIEWS.includes(path)) {
+        setCurrentView(path === 'register' || path === 'auth' ? 'login' : path);
+      } else if (path === '') {
+        setCurrentView('home');
+      }
+    };
+
+    const resolveTitleById = async (type, id) => {
+      const numId = Number(id);
+      const cached = allTitlesRef.current.find(
+        t => (t.tmdbId === numId || t.id === numId) && t.type === type
+      );
+      if (cached) return cached;
+      return type === 'tv' ? fetchTVDetails(id) : fetchMovieDetails(id);
+    };
+
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const playParam = params.get('play');
+      const titleParam = params.get('title');
+      const idParam = params.get('id')?.trim();
+
+      if (playerTitleRef.current && !playParam) {
+        skipNextHistorySyncRef.current = true;
+        setPlayerTitle(null);
+        if ((titleParam === 'movie' || titleParam === 'tv') && idParam && /^\d{1,12}$/.test(idParam)) {
+          if (!selectedTitleRef.current || String(selectedTitleRef.current.tmdbId || selectedTitleRef.current.id) !== idParam) {
+            resolveTitleById(titleParam, idParam)
+              .then(details => {
+                skipNextHistorySyncRef.current = true;
+                setSelectedTitle(details);
+              })
+              .catch(() => {});
+          }
+        } else {
+          syncViewFromPath();
+        }
+        return;
+      }
+
+      if (playParam) {
+        const deepLink = parsePlaybackDeepLink(window.location.search);
+        if (deepLink) {
+          const curId = playerTitleRef.current ? String(playerTitleRef.current.tmdbId || playerTitleRef.current.id) : null;
+          if (curId === String(deepLink.id)) {
+            skipNextHistorySyncRef.current = true;
+            setPlayerSeason(deepLink.season);
+            setPlayerEpisode(deepLink.episode);
+          } else {
+            resolveTitleById(deepLink.type, deepLink.id)
+              .then(details => {
+                skipNextHistorySyncRef.current = true;
+                setPlayerTitle(details);
+                setPlayerSeason(deepLink.season);
+                setPlayerEpisode(deepLink.episode);
+              })
+              .catch(() => {});
+          }
+        }
+        return;
+      }
+
+      if (selectedTitleRef.current && !titleParam) {
+        skipNextHistorySyncRef.current = true;
+        setSelectedTitle(null);
+        syncViewFromPath();
+        return;
+      }
+
+      if ((titleParam === 'movie' || titleParam === 'tv') && idParam && /^\d{1,12}$/.test(idParam)) {
+        resolveTitleById(titleParam, idParam)
+          .then(details => {
+            skipNextHistorySyncRef.current = true;
+            setSelectedTitle(details);
+          })
+          .catch(() => {});
+        return;
+      }
+
+      skipNextHistorySyncRef.current = true;
+      syncViewFromPath();
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // ── Deep linking on mount (?play=... or ?title=...) ──
+  useEffect(() => {
+    const deepLink = parsePlaybackDeepLink(window.location.search);
+    if (deepLink) {
+      async function loadDirectPlayLink() {
+        try {
+          const details = deepLink.type === 'tv'
+            ? await fetchTVDetails(deepLink.id)
+            : await fetchMovieDetails(deepLink.id);
+          setPlayerTitle(details);
+          setPlayerSeason(deepLink.season);
+          setPlayerEpisode(deepLink.episode);
+        } catch (err) {
+          console.error('Failed to load direct link', err);
+        }
+      }
+      loadDirectPlayLink();
+      return;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const titleType = params.get('title');
+    const titleId = params.get('id')?.trim();
+    if ((titleType === 'movie' || titleType === 'tv') && titleId && /^\d{1,12}$/.test(titleId)) {
+      async function loadDirectTitleLink() {
+        try {
+          const details = titleType === 'tv'
+            ? await fetchTVDetails(titleId)
+            : await fetchMovieDetails(titleId);
+          setSelectedTitle(details);
+        } catch (err) {
+          console.error('Failed to load title deep link', err);
+        }
+      }
+      loadDirectTitleLink();
+    }
+  }, []);
 
   // Resolve full list items for My List (supports catalog items, search results, browse items, and history entries)
   const myListItems = useMemo(() => {
@@ -531,10 +710,11 @@ export default function App() {
     playerSeason, setPlayerSeason,
     playerEpisode, setPlayerEpisode,
     playTitle,
+    searchOpen, setSearchOpen,
+    myListTab, setMyListTab,
     myList, myListItems, toggleMyList,
     watchHistory, addToHistory, removeFromHistory, clearHistory,
     reactions, toggleReaction,
-    searchQuery, setSearchQuery,
     catalog, allTitles, loading,
     currentUser, handleLogin, handleSignOut,
     userSettings, setUserSettings,
@@ -543,12 +723,14 @@ export default function App() {
     applyAccentColor,
   }), [
     currentView, selectedTitle, playerTitle, playerSeason, playerEpisode,
-    playTitle, myList, myListItems, toggleMyList,
+    playTitle, searchOpen, myListTab, myList, myListItems, toggleMyList,
     watchHistory, addToHistory, removeFromHistory, clearHistory,
     reactions, toggleReaction,
-    searchQuery, catalog, allTitles, loading,
+    catalog, allTitles, loading,
     currentUser, userSettings, userProfile,
   ]);
+
+  const isAuthView = currentView === 'login' || currentView === 'auth';
 
   const renderView = () => {
     switch (currentView) {
@@ -562,7 +744,9 @@ export default function App() {
       case 'mylist': return <MyListView key="mylist" />;
       case 'account': return <AccountView key="account" />;
       case 'settings': return <SettingsView key="settings" />;
-      case 'login': return <AuthView key="login" onLogin={handleLogin} />;
+      case 'login':
+      case 'auth':
+        return <AuthView key="login" onLogin={handleLogin} />;
       default: return <HomeView key="home" />;
     }
   };
@@ -571,18 +755,23 @@ export default function App() {
     <ErrorBoundary>
       <AppContext.Provider value={ctx}>
         <Navbar />
-        <MobileNav />
-        <main className="main-content">
+        {!isAuthView && <MobileNav />}
+        <main className="main-content" style={isAuthView ? { paddingBottom: 0 } : undefined}>
           <AnimatePresence mode="wait">
             {renderView()}
           </AnimatePresence>
         </main>
-        <AnimatePresence>
+        <SearchOverlay />
+        <AnimatePresence mode="wait">
           {selectedTitle && (
             <DetailModal key={`modal-${selectedTitle.tmdbId || selectedTitle.id}`} item={selectedTitle} />
           )}
         </AnimatePresence>
-        {playerTitle && <VideoPlayer />}
+        <AnimatePresence>
+          {playerTitle && (
+            <VideoPlayer key={playerTitle.tmdbId || playerTitle.id} />
+          )}
+        </AnimatePresence>
       </AppContext.Provider>
     </ErrorBoundary>
   );

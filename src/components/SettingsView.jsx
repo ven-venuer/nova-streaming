@@ -1,4 +1,4 @@
-import React, { useContext, useState, useEffect } from 'react';
+import React, { useContext, useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { Monitor, Volume2, Globe, Bell, Shield, Palette, Save } from 'lucide-react';
 import { AppContext } from '../App.jsx';
@@ -66,6 +66,9 @@ export default function SettingsView() {
 
   const [settings, setSettings] = useState(() => ({ ...defaults(), ...(userSettings || {}) }));
   const [saved, setSaved] = useState(false);
+  const saveTimerRef = useRef(null);
+
+  useEffect(() => () => clearTimeout(saveTimerRef.current), []);
 
   useEffect(() => {
     if (userSettings) setSettings(prev => ({ ...prev, ...userSettings }));
@@ -83,7 +86,8 @@ export default function SettingsView() {
   const handleSave = () => {
     setUserSettings(settings);
     setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+    clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => setSaved(false), 2000);
   };
 
   const selectStyle = {

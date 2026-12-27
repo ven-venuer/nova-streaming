@@ -1,19 +1,9 @@
-import React, { useContext, useState, useEffect } from 'react';
+import React, { useContext, useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { Crown, Eye as EyeIcon, Clock, Film, Tv, Trash2, Save, Lock, Mail, EyeOff, User } from 'lucide-react';
 import { AppContext } from '../App.jsx';
 
 const API_BASE = '/api';
-
-function simpleHash(str) {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash |= 0;
-  }
-  return hash.toString(36);
-}
 
 function ChangePasswordCard({ currentUser }) {
   const [step, setStep] = useState('idle');
@@ -23,6 +13,11 @@ function ChangePasswordCard({ currentUser }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [previewUrl, setPreviewUrl] = useState(null);
+  const resetTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    clearTimeout(resetTimerRef.current);
+  }, []);
 
   async function sendCode() {
     setError('');
@@ -64,19 +59,32 @@ function ChangePasswordCard({ currentUser }) {
     }
   }
 
-  function saveNewPassword() {
+  async function saveNewPassword() {
     setError('');
-    if (newPw.length < 4) { setError('Password must be at least 4 characters.'); return; }
+    const trimmed = newPw.trim();
+    if (trimmed.length < 4) { setError('Password must be at least 4 characters.'); return; }
+    setLoading(true);
     try {
-      const accounts = JSON.parse(localStorage.getItem('nova-accounts')) || [];
-      const idx = accounts.findIndex(a => a.username === currentUser.username);
-      if (idx !== -1) {
-        accounts[idx].passwordHash = simpleHash(newPw);
-        localStorage.setItem('nova-accounts', JSON.stringify(accounts));
-      }
-    } catch {}
-    setStep('done');
-    setTimeout(() => { setStep('idle'); setCode(''); setNewPw(''); setPreviewUrl(null); }, 3000);
+      const res = await fetch(`${API_BASE}/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: currentUser.email, newPassword: trimmed }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to update password.');
+      setStep('done');
+      clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = setTimeout(() => {
+        setStep('idle');
+        setCode('');
+        setNewPw('');
+        setPreviewUrl(null);
+      }, 3000);
+    } catch (err) {
+      setError(err.message || 'Failed to update password.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   const btnStyle = {
@@ -200,8 +208,13 @@ function ChangePasswordCard({ currentUser }) {
               {error}
             </div>
           )}
-          <button type="button" onClick={saveNewPassword} style={{ ...btnStyle, background: 'var(--accent-primary)', color: 'white' }}>
-            <Save size={14} /> Save New Password
+          <button
+            type="button"
+            onClick={saveNewPassword}
+            disabled={loading}
+            style={{ ...btnStyle, background: 'var(--accent-primary)', color: 'white', opacity: loading ? 0.6 : 1 }}
+          >
+            <Save size={14} /> {loading ? 'Saving...' : 'Save New Password'}
           </button>
         </>
       )}
@@ -228,10 +241,15 @@ export default function AccountView() {
   });
   const [editing, setEditing] = useState(false);
   const [saved, setSaved] = useState(false);
+  const savedTimerRef = useRef(null);
 
   useEffect(() => {
     if (userProfile) setProfile(userProfile);
   }, [userProfile]);
+
+  useEffect(() => () => {
+    clearTimeout(savedTimerRef.current);
+  }, []);
 
   if (!currentUser) {
     return (
@@ -252,7 +270,8 @@ export default function AccountView() {
     setUserProfile(profile);
     setEditing(false);
     setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+    clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = setTimeout(() => setSaved(false), 2000);
   };
 
   const moviesInList = (myListItems || []).filter(item => item.type === 'movie').length;

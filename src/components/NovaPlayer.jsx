@@ -106,7 +106,10 @@ export default function NovaPlayer({
   const [ended, setEnded] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(() => Math.max(0, Math.min(1, Number(initialVolume) ?? 1)));
+  const [volume, setVolume] = useState(() => {
+    const parsed = Number(initialVolume);
+    return Math.max(0, Math.min(1, Number.isFinite(parsed) ? parsed : 1));
+  });
   const [muted, setMuted] = useState(Boolean(initialMuted));
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
@@ -984,6 +987,7 @@ export default function NovaPlayer({
               onPointerDown={handleProgressPointerDown}
               onPointerMove={handleProgressPointerMove}
               onPointerUp={handleProgressPointerUp}
+              onPointerCancel={handleProgressPointerUp}
               onPointerLeave={() => {
                 if (!isScrubbingRef.current) setHoverTime(null);
               }}
@@ -1294,6 +1298,8 @@ export default function NovaPlayer({
                         borderRadius: 12,
                         padding: 6,
                         minWidth: 150,
+                        maxHeight: '60vh',
+                        overflowY: 'auto',
                         boxShadow: '0 16px 40px rgba(0,0,0,0.65)',
                       }}
                     >

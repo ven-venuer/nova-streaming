@@ -320,14 +320,29 @@ export default function VideoPlayer() {
   // Subscribe to live provider health updates
   useEffect(() => sourceMonitor.subscribe(setHealthMap), []);
 
-  // Lock page scroll while player is open
+  // Close source dropdown when focus enters cross-origin iframe
   useEffect(() => {
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  }, []);
+    if (!showSources) return;
+    const handleWindowBlur = () => setShowSources(false);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => window.removeEventListener('blur', handleWindowBlur);
+  }, [showSources]);
+
+  const handleClosePlayer = useCallback(() => {
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) {
+      try {
+        if (document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        } else if (document.webkitExitFullscreen) {
+          document.webkitExitFullscreen();
+        }
+      } catch {
+        // Ignore fullscreen exit errors
+      }
+    }
+    setPlayerTitle(null);
+  }, [setPlayerTitle]);
 
   // Helper to persist live playback position immediately
   const persistCurrentPosition = useCallback((overrideTime = null, overrideDuration = null) => {
@@ -790,11 +805,11 @@ export default function VideoPlayer() {
 
         if (result.source.mode === 'embed') {
           embedStartTimeRef.current = Date.now();
-          loaderTimer.current = setTimeout(() => setShowLoader(false), 650);
           const timeoutMs = result.source.provider?.timeoutMs || 12000;
           embedTimeoutRef.current = setTimeout(() => {
             if (!cancelled) {
               setEmbedStalled(true);
+              setShowLoader(false);
               sourceMonitor.recordFailure(
                 provider,
                 createStreamError(StreamErrorCode.EMBED_TIMEOUT, 'Embed took too long to respond.')
@@ -1105,7 +1120,9 @@ export default function VideoPlayer() {
       {!isTopBarVisible && (
         <div
           aria-hidden="true"
-          onMouseEnter={revealTopBar}
+          onPointerEnter={(e) => {
+            if (e.pointerType === 'mouse') revealTopBar();
+          }}
           onTouchStart={revealTopBar}
           onClick={revealTopBar}
           style={{
@@ -1113,7 +1130,7 @@ export default function VideoPlayer() {
             top: 0,
             left: 0,
             right: 0,
-            height: 'max(28px, env(safe-area-inset-top))',
+            height: 'calc(env(safe-area-inset-top, 0px) + 36px)',
             zIndex: 14,
             display: 'flex',
             alignItems: 'flex-start',
@@ -1141,12 +1158,14 @@ export default function VideoPlayer() {
           y: isTopBarVisible ? 0 : -18,
         }}
         transition={{ duration: 0.22, ease: 'easeOut' }}
-        onMouseEnter={() => {
+        onPointerEnter={(e) => {
+          if (e.pointerType !== 'mouse') return;
           topBarHoverRef.current = true;
           clearTimeout(topBarTimer.current);
           setShowTopBar(true);
         }}
-        onMouseLeave={() => {
+        onPointerLeave={(e) => {
+          if (e.pointerType !== 'mouse') return;
           topBarHoverRef.current = false;
           scheduleTopBarHide();
         }}
@@ -1181,7 +1200,7 @@ export default function VideoPlayer() {
             type="button"
             aria-label="Back to browse"
             className="nova-player-btn nova-player-top-btn"
-            onClick={() => setPlayerTitle(null)}
+            onClick={handleClosePlayer}
             style={{ padding: 0, width: 38 }}
           >
             <ArrowLeft size={20} />
@@ -1862,6 +1881,8 @@ export default function VideoPlayer() {
                 zIndex: 18,
                 display: 'flex',
                 alignItems: 'center',
+                justifyContent: 'center',
+                flexWrap: 'wrap',
                 gap: 10,
                 background: 'rgba(14,14,24,0.94)',
                 border: '1px solid rgba(255,255,255,0.14)',

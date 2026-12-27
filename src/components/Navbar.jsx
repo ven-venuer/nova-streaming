@@ -1,28 +1,28 @@
 import React, { useContext, useState, useEffect, useRef, useCallback } from 'react';
-import { Search, Bell, X, User, Settings, LogOut, CheckCircle, Home, Film, Tv, Heart, Loader2 } from 'lucide-react';
+import { Search, Bell, User, Settings, LogOut, CheckCircle, Home, Film, Tv, Heart } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AppContext } from '../App.jsx';
-import { searchMulti } from '../tmdb.js';
+
+const NOTIF_READ_KEY = 'nova-notif-read';
 
 export default function Navbar() {
   const {
-    currentView, setCurrentView, searchQuery, setSearchQuery,
-    setSelectedTitle, currentUser, handleSignOut, userSettings,
+    currentView, setCurrentView,
+    searchOpen, setSearchOpen,
+    currentUser, handleSignOut,
   } = useContext(AppContext);
 
   const [scrolled, setScrolled] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [searchResults, setSearchResults] = useState([]);
-  const [searching, setSearching] = useState(false);
-  const [hasSearched, setHasSearched] = useState(false);
-  const [activeIdx, setActiveIdx] = useState(-1);
-  const [notifRead, setNotifRead] = useState(false);
+  const [notifRead, setNotifRead] = useState(() => {
+    try {
+      return localStorage.getItem(NOTIF_READ_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
 
-  const debounceRef = useRef(null);
-  const searchReqRef = useRef(0);
-  const searchInputRef = useRef(null);
   const navRightRef = useRef(null);
 
   useEffect(() => {
@@ -31,103 +31,44 @@ export default function Navbar() {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  // Focus search input whenever search opens
+  // Close dropdowns on outside pointerdown or Escape key
   useEffect(() => {
-    if (searchOpen && searchInputRef.current) {
-      searchInputRef.current.focus();
-    }
-  }, [searchOpen]);
-
-  // Close dropdowns on outside click or Escape key
-  useEffect(() => {
-    const handleClickOutside = (e) => {
+    const handlePointerDown = (e) => {
       if (navRightRef.current && !navRightRef.current.contains(e.target)) {
-        setSearchOpen(false);
         setNotifOpen(false);
         setProfileOpen(false);
       }
     };
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
-        if (searchOpen) {
-          setSearchOpen(false);
-          setSearchQuery('');
-          setSearchResults([]);
-          setHasSearched(false);
-          setActiveIdx(-1);
-        }
         setNotifOpen(false);
         setProfileOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [searchOpen, setSearchQuery]);
+  }, []);
 
-  // Debounced search with race-condition protection
-  const matureContent = Boolean(userSettings?.matureContent);
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    const trimmed = (searchQuery || '').trim();
-    if (trimmed.length < 2) {
-      setSearchResults([]);
-      setSearching(false);
-      setHasSearched(false);
-      setActiveIdx(-1);
-      return;
-    }
-    setSearching(true);
-    const reqId = ++searchReqRef.current;
-    debounceRef.current = setTimeout(async () => {
-      try {
-        const results = await searchMulti(trimmed, matureContent);
-        if (reqId !== searchReqRef.current) return;
-        setSearchResults(results || []);
-        setHasSearched(true);
-        setActiveIdx(-1);
-      } catch {
-        if (reqId !== searchReqRef.current) return;
-        setSearchResults([]);
-        setHasSearched(true);
-      } finally {
-        if (reqId === searchReqRef.current) setSearching(false);
-      }
-    }, 300);
-    return () => clearTimeout(debounceRef.current);
-  }, [searchQuery, matureContent]);
-
-  const closeAllMenus = useCallback(() => {
-    setSearchOpen(false);
+  const closeMenus = useCallback(() => {
     setNotifOpen(false);
     setProfileOpen(false);
-    setSearchQuery('');
-    setSearchResults([]);
-    setHasSearched(false);
-    setActiveIdx(-1);
-  }, [setSearchQuery]);
+  }, []);
 
-  const selectSearchResult = useCallback((item) => {
-    setSelectedTitle(item);
-    closeAllMenus();
-  }, [setSelectedTitle, closeAllMenus]);
+  const openSearch = useCallback(() => {
+    closeMenus();
+    setSearchOpen(true);
+  }, [closeMenus, setSearchOpen]);
 
-  const handleSearchKeyDown = (e) => {
-    const visible = searchResults.slice(0, 8);
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (visible.length > 0) setActiveIdx(i => (i + 1) % visible.length);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (visible.length > 0) setActiveIdx(i => (i <= 0 ? visible.length - 1 : i - 1));
-    } else if (e.key === 'Enter' && activeIdx >= 0 && visible[activeIdx]) {
-      e.preventDefault();
-      selectSearchResult(visible[activeIdx]);
-    }
-  };
+  const markNotifRead = useCallback(() => {
+    setNotifRead(true);
+    try {
+      localStorage.setItem(NOTIF_READ_KEY, 'true');
+    } catch {}
+  }, []);
 
   const links = [
     { key: 'home', label: 'Home' },
@@ -140,8 +81,6 @@ export default function Navbar() {
     { key: 'mylist', label: 'My List' },
   ];
 
-  const showSearchDropdown = searchOpen && (searching || searchResults.length > 0 || (hasSearched && searchQuery.trim().length >= 2));
-
   return (
     <nav className={`navbar ${scrolled || currentView !== 'home' ? 'scrolled' : ''}`} aria-label="Main navigation">
       <div className="logo-wrap">
@@ -149,7 +88,11 @@ export default function Navbar() {
           type="button"
           className="logo"
           aria-label="NOVA Home"
-          onClick={() => { setCurrentView('home'); closeAllMenus(); }}
+          onClick={() => {
+            setCurrentView('home');
+            closeMenus();
+            if (searchOpen) setSearchOpen(false);
+          }}
         >
           <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M4 2L20 12L4 22V2Z" />
@@ -168,7 +111,8 @@ export default function Navbar() {
               aria-current={currentView === l.key ? 'page' : undefined}
               onClick={() => {
                 setCurrentView(l.key);
-                closeAllMenus();
+                closeMenus();
+                if (searchOpen) setSearchOpen(false);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
             >
@@ -179,113 +123,31 @@ export default function Navbar() {
       </ul>
 
       <div className="nav-right" ref={navRightRef}>
-        {/* Search */}
-        <div style={{ position: 'relative' }}>
-          <div
-            className="search-bar"
-            style={{
-              width: searchOpen ? 'min(240px, calc(100vw - 120px))' : 0,
-              opacity: searchOpen ? 1 : 0,
-              padding: searchOpen ? '0 10px' : 0,
-              borderWidth: searchOpen ? 1 : 0,
-              pointerEvents: searchOpen ? 'auto' : 'none',
-            }}
-          >
-            <Search size={16} style={{ flexShrink: 0, color: 'var(--text-muted)' }} aria-hidden="true" />
-            <input
-              ref={searchInputRef}
-              type="search"
-              placeholder="Search movies, TV shows..."
-              aria-label="Search movies and TV shows"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              onKeyDown={handleSearchKeyDown}
-              tabIndex={searchOpen ? 0 : -1}
-            />
-            {searching && <Loader2 size={15} className="animate-spin" style={{ flexShrink: 0, color: 'var(--accent-primary)' }} />}
-            {searchOpen && (
-              <button
-                type="button"
-                aria-label="Close search"
-                onClick={closeAllMenus}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', display: 'flex', padding: 4, color: 'var(--text-secondary)' }}
-              >
-                <X size={16} />
-              </button>
-            )}
-          </div>
+        {/* Desktop Search Pill */}
+        <button
+          type="button"
+          className="nav-search-pill"
+          aria-label="Search movies and TV shows"
+          aria-haspopup="dialog"
+          aria-expanded={Boolean(searchOpen)}
+          onClick={openSearch}
+        >
+          <Search size={15} aria-hidden="true" />
+          <span>Search movies, TV...</span>
+          <kbd className="nav-search-kbd">⌘K</kbd>
+        </button>
 
-          <AnimatePresence>
-            {showSearchDropdown && (
-              <motion.div
-                className="nav-dropdown"
-                role="listbox"
-                aria-label="Search results"
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                style={{ width: 'min(380px, calc(100vw - 28px))', maxHeight: 460, overflowY: 'auto' }}
-              >
-                {searching && searchResults.length === 0 && (
-                  <div style={{ padding: '20px 16px', textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
-                    Searching...
-                  </div>
-                )}
-
-                {!searching && hasSearched && searchResults.length === 0 && (
-                  <div style={{ padding: '24px 16px', textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
-                    No results found for "{searchQuery.trim()}"
-                  </div>
-                )}
-
-                {searchResults.slice(0, 8).map((item, i) => (
-                  <button
-                    key={`${item.type}-${item.id}`}
-                    type="button"
-                    role="option"
-                    aria-selected={i === activeIdx}
-                    className={`search-result-btn ${i === activeIdx ? 'active' : ''}`}
-                    onClick={() => selectSearchResult(item)}
-                    onMouseEnter={() => setActiveIdx(i)}
-                  >
-                    {item.poster ? (
-                      <img src={item.poster} alt="" style={{ width: 42, height: 62, objectFit: 'cover', borderRadius: 4, flexShrink: 0 }} />
-                    ) : (
-                      <div style={{
-                        width: 42, height: 62, borderRadius: 4, flexShrink: 0,
-                        background: 'var(--bg-elevated)', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        color: 'var(--text-muted)',
-                      }}>
-                        {item.type === 'tv' ? <Tv size={16} /> : <Film size={16} />}
-                      </div>
-                    )}
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 14, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {item.title}
-                      </div>
-                      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>
-                        {item.type === 'tv' ? 'TV Show' : 'Movie'}
-                        {item.year ? ` · ${item.year}` : ''}
-                        {item.score > 0 ? ` · ★ ${item.score}` : ''}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-
-        {!searchOpen && (
-          <button
-            type="button"
-            className="nav-icon"
-            aria-label="Open search"
-            onClick={() => { setSearchOpen(true); setNotifOpen(false); setProfileOpen(false); }}
-          >
-            <Search size={18} />
-          </button>
-        )}
+        {/* Mobile Search Icon Button */}
+        <button
+          type="button"
+          className="nav-search-mobile-btn"
+          aria-label="Open search"
+          aria-haspopup="dialog"
+          aria-expanded={Boolean(searchOpen)}
+          onClick={openSearch}
+        >
+          <Search size={18} />
+        </button>
 
         {/* Notifications */}
         <div style={{ position: 'relative' }}>
@@ -294,7 +156,10 @@ export default function Navbar() {
             className="nav-icon"
             aria-label="Notifications"
             aria-expanded={notifOpen}
-            onClick={() => { setNotifOpen(v => !v); setSearchOpen(false); setProfileOpen(false); }}
+            onClick={() => {
+              setNotifOpen(v => !v);
+              setProfileOpen(false);
+            }}
           >
             <Bell size={18} />
             {!notifRead && (
@@ -335,7 +200,7 @@ export default function Navbar() {
                   type="button"
                   className="dropdown-item-btn"
                   style={{ justifyContent: 'center', fontSize: 12, color: notifRead ? 'var(--accent-green)' : 'var(--text-secondary)' }}
-                  onClick={() => setNotifRead(true)}
+                  onClick={markNotifRead}
                 >
                   {notifRead ? '✓ All caught up' : 'Mark all as read'}
                 </button>
@@ -351,7 +216,10 @@ export default function Navbar() {
             className="avatar"
             aria-label="Account menu"
             aria-expanded={profileOpen}
-            onClick={() => { setProfileOpen(v => !v); setSearchOpen(false); setNotifOpen(false); }}
+            onClick={() => {
+              setProfileOpen(v => !v);
+              setNotifOpen(false);
+            }}
           >
             {currentUser ? currentUser.username.substring(0, 2).toUpperCase() : <User size={16} />}
           </button>
@@ -407,29 +275,34 @@ export default function Navbar() {
 }
 
 export function MobileNav() {
-  const { currentView, setCurrentView, setSearchQuery } = useContext(AppContext);
+  const { currentView, setCurrentView, searchOpen, setSearchOpen } = useContext(AppContext);
   const tabs = [
     { key: 'home', label: 'Home', icon: Home },
+    { key: 'search', label: 'Search', icon: Search },
     { key: 'movies', label: 'Movies', icon: Film },
     { key: 'shows', label: 'Shows', icon: Tv },
     { key: 'mylist', label: 'My List', icon: Heart },
-    { key: 'settings', label: 'Settings', icon: Settings },
   ];
 
   return (
     <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
       {tabs.map(t => {
         const Icon = t.icon;
-        const active = currentView === t.key;
+        const active = t.key === 'search' ? Boolean(searchOpen) : (!searchOpen && currentView === t.key);
         return (
           <button
             key={t.key}
             type="button"
             className={`mobile-nav-btn ${active ? 'active' : ''}`}
-            aria-current={active ? 'page' : undefined}
+            aria-current={t.key !== 'search' && active ? 'page' : undefined}
+            aria-pressed={t.key === 'search' ? active : undefined}
             onClick={() => {
+              if (t.key === 'search') {
+                setSearchOpen(true);
+                return;
+              }
+              if (searchOpen) setSearchOpen(false);
               setCurrentView(t.key);
-              setSearchQuery('');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
           >

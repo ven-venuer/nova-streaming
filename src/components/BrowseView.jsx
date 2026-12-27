@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { Film, RotateCcw } from 'lucide-react';
+import { AppContext } from '../App.jsx';
 import { TitleCard } from './ContentRow.jsx';
-import { discoverMedia, REVERSE_GENRE_MAP } from '../tmdb.js';
+import { discoverMedia, MOVIE_GENRES, TV_GENRES } from '../tmdb.js';
 
 const TYPE_LABELS = {
   movies: 'Movies',
@@ -13,8 +14,18 @@ const TYPE_LABELS = {
   anime: 'Anime',
 };
 
+const QUICK_CATEGORIES = [
+  { key: 'movies', label: 'Movies' },
+  { key: 'shows', label: 'TV Shows' },
+  { key: 'series', label: 'Series' },
+  { key: 'filipino', label: 'Filipino' },
+  { key: 'kdrama', label: 'K-Drama' },
+  { key: 'anime', label: 'Anime' },
+];
+
 export default function BrowseView({ type }) {
-  const [genre, setGenre] = useState('All');
+  const { setCurrentView } = useContext(AppContext);
+  const [genreId, setGenreId] = useState('');
   const [sort, setSort] = useState('popularity');
   const [items, setItems] = useState([]);
   const [page, setPage] = useState(1);
@@ -24,11 +35,19 @@ export default function BrowseView({ type }) {
   const observerTarget = useRef(null);
   const requestIdRef = useRef(0);
 
+  const isTV = type === 'shows' || type === 'series' || type === 'filipino' || type === 'kdrama' || type === 'anime' || type === 'tv';
+  const genres = isTV ? (TV_GENRES || []) : (MOVIE_GENRES || []);
+
+  // Reset genre & sort when switching browse categories so invalid movie/TV genre IDs don't carry over
+  useEffect(() => {
+    setGenreId('');
+    setSort('popularity');
+  }, [type]);
+
   const fetchData = useCallback(async (pageNum, reset = false) => {
     const reqId = ++requestIdRef.current;
     setLoading(true);
     try {
-      const genreId = genre === 'All' ? '' : REVERSE_GENRE_MAP[genre] || '';
       const newItems = await discoverMedia(type, pageNum, genreId, sort);
       if (reqId !== requestIdRef.current) return;
 
@@ -57,7 +76,7 @@ export default function BrowseView({ type }) {
     } finally {
       if (reqId === requestIdRef.current) setLoading(false);
     }
-  }, [type, genre, sort]);
+  }, [type, genreId, sort]);
 
   // Initial load & when filters change
   useEffect(() => {
@@ -87,7 +106,7 @@ export default function BrowseView({ type }) {
 
   const heroItem = items.find(i => i.backdrop) || items[0];
   const label = TYPE_LABELS[type] || 'Media';
-  const allGenres = ['All', ...Object.keys(REVERSE_GENRE_MAP).sort()];
+  const isFiltered = genreId !== '' || sort !== 'popularity';
 
   return (
     <motion.div
@@ -110,15 +129,48 @@ export default function BrowseView({ type }) {
         </div>
       </div>
 
+      {/* Mobile & Tablet quick category switcher */}
+      <div className="mobile-category-strip no-scrollbar" aria-label="Browse categories">
+        {QUICK_CATEGORIES.map(c => (
+          <button
+            key={c.key}
+            type="button"
+            className={`category-chip ${type === c.key ? 'active' : ''}`}
+            aria-current={type === c.key ? 'page' : undefined}
+            onClick={() => { setCurrentView(c.key); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+          >
+            {c.label}
+          </button>
+        ))}
+      </div>
+
       <div className="filter-bar no-scrollbar">
-        <select
-          className="filter-select"
-          aria-label="Filter by genre"
-          value={genre}
-          onChange={e => setGenre(e.target.value)}
-        >
-          {allGenres.map(g => <option key={g} value={g}>{g === 'All' ? 'All Genres' : g}</option>)}
-        </select>
+        <div className="browse-genre-chips no-scrollbar" role="group" aria-label="Filter by genre">
+          <button
+            type="button"
+            className="browse-chip"
+            data-active={genreId === '' ? 'true' : undefined}
+            aria-pressed={genreId === ''}
+            onClick={() => setGenreId('')}
+          >
+            All
+          </button>
+          {genres.map(g => {
+            const active = String(genreId) === String(g.id);
+            return (
+              <button
+                key={g.id}
+                type="button"
+                className="browse-chip"
+                data-active={active ? 'true' : undefined}
+                aria-pressed={active}
+                onClick={() => setGenreId(active ? '' : String(g.id))}
+              >
+                {g.name}
+              </button>
+            );
+          })}
+        </div>
 
         <select
           className="filter-select"
@@ -131,13 +183,13 @@ export default function BrowseView({ type }) {
           <option value="year">Newest</option>
         </select>
 
-        {genre !== 'All' && (
+        {isFiltered && (
           <button
             type="button"
-            className="filter-pill"
-            onClick={() => setGenre('All')}
+            className="browse-reset-btn"
+            onClick={() => { setGenreId(''); setSort('popularity'); }}
           >
-            {genre} <span aria-hidden="true">✕</span>
+            <RotateCcw size={13} /> Reset
           </button>
         )}
       </div>
@@ -156,11 +208,11 @@ export default function BrowseView({ type }) {
             <div className="empty-sub">
               Try picking a different genre or resetting your filters.
             </div>
-            {(genre !== 'All' || sort !== 'popularity') && (
+            {isFiltered && (
               <button
                 type="button"
                 className="btn-info"
-                onClick={() => { setGenre('All'); setSort('popularity'); }}
+                onClick={() => { setGenreId(''); setSort('popularity'); }}
               >
                 <RotateCcw size={15} /> RESET FILTERS
               </button>

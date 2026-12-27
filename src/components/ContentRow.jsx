@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import { Play, Plus, Check, ThumbsUp, ChevronDown, ChevronLeft, ChevronRight, Film, Tv } from 'lucide-react';
 import { AppContext } from '../App.jsx';
 
-const TitleCard = memo(function TitleCard({ item, landscape }) {
+const TitleCard = memo(function TitleCard({ item, landscape, rank }) {
   const { setSelectedTitle, playTitle, toggleMyList, myList, reactions, toggleReaction } = useContext(AppContext);
   const id = item.tmdbId || item.id;
   const inList = myList.includes(id);
@@ -13,6 +13,7 @@ const TitleCard = memo(function TitleCard({ item, landscape }) {
   const scoreColor = item.score >= 8.5 ? 'var(--accent-gold)' : item.score >= 7 ? 'var(--accent-green)' : 'var(--text-muted)';
   const imgSrc = landscape ? (item.thumbnail || item.backdrop || item.poster) : (item.poster || item.thumbnail || item.backdrop);
   const hasEpisodeResume = item.type === 'tv' && item._season && item._episode;
+  const showRank = typeof rank === 'number' && rank >= 1 && rank <= 10;
 
   const handlePlay = (e) => {
     e.stopPropagation();
@@ -20,6 +21,7 @@ const TitleCard = memo(function TitleCard({ item, landscape }) {
   };
 
   const handleKeyDown = (e) => {
+    if (e.target !== e.currentTarget) return;
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       setSelectedTitle(item);
@@ -31,7 +33,7 @@ const TitleCard = memo(function TitleCard({ item, landscape }) {
       className={`title-card ${landscape ? 'landscape' : 'poster'}`}
       role="button"
       tabIndex={0}
-      aria-label={`${item.title}${hasEpisodeResume ? `, Season ${item._season} Episode ${item._episode}` : ''}`}
+      aria-label={`${item.title}${showRank ? `, Ranked number ${rank}` : ''}${hasEpisodeResume ? `, Season ${item._season} Episode ${item._episode}` : ''}`}
       onClick={() => setSelectedTitle(item)}
       onKeyDown={handleKeyDown}
     >
@@ -50,8 +52,19 @@ const TitleCard = memo(function TitleCard({ item, landscape }) {
         </div>
       )}
 
-      {hasEpisodeResume && (
+      {showRank && (
+        <div className="card-rank-badge" aria-hidden="true">#{rank}</div>
+      )}
+
+      {hasEpisodeResume ? (
         <div className="card-episode-badge">S{item._season} E{item._episode}</div>
+      ) : (
+        <div
+          className="card-type-badge"
+          data-type={item.type === 'tv' ? 'tv' : 'movie'}
+        >
+          {item.type === 'tv' ? 'TV' : 'MOVIE'}
+        </div>
       )}
 
       {!hasEpisodeResume && item.score > 0 && (
@@ -128,7 +141,9 @@ const SkeletonRow = memo(function SkeletonRow({ landscape = false, count = 8 }) 
   );
 });
 
-const ContentRow = memo(function ContentRow({ title, items, icon, landscape, category, targetView, hideSeeAll }) {
+const ContentRow = memo(function ContentRow({
+  title, items, icon, landscape, category, targetView, hideSeeAll, ranked = false, onSeeAll,
+}) {
   const { setCurrentView } = useContext(AppContext);
   const ref = useRef(null);
   const [canLeft, setCanLeft] = useState(false);
@@ -167,6 +182,10 @@ const ContentRow = memo(function ContentRow({ title, items, icon, landscape, cat
   if (!items || items.length === 0) return null;
 
   const handleSeeAll = () => {
+    if (onSeeAll) {
+      onSeeAll();
+      return;
+    }
     if (targetView) setCurrentView(targetView);
     else if (category === 'tv') setCurrentView('shows');
     else setCurrentView('movies');
@@ -204,7 +223,7 @@ const ContentRow = memo(function ContentRow({ title, items, icon, landscape, cat
         <div className="row-scroll-container no-scrollbar" ref={ref}>
           {items.map((item, i) => (
             <div key={`${item.id}-${i}`} className="card-animate" style={{ animationDelay: `${Math.min(i * 25, 250)}ms` }}>
-              <TitleCard item={item} landscape={landscape} />
+              <TitleCard item={item} landscape={landscape} rank={ranked && i < 10 ? i + 1 : null} />
             </div>
           ))}
         </div>
