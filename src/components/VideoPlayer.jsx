@@ -1007,6 +1007,11 @@ export default function VideoPlayer() {
         return;
       }
 
+      if (parsed.event === 'exit' || parsed.event === 'close') {
+        setPlayerTitle(null);
+        return;
+      }
+
       if (parsed.event === 'ended') {
         handlePlaybackEnded();
         return;
@@ -1050,6 +1055,7 @@ export default function VideoPlayer() {
     seasonEpisodesMap,
     setPlayerSeason,
     setPlayerEpisode,
+    setPlayerTitle,
     handleTimeUpdate,
     persistCurrentPosition,
     handlePlaybackEnded,

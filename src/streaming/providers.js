@@ -79,7 +79,7 @@ const VIDNEST_TV_ONLY_CONTROLS = new Set(['prevepisode', 'nextepisode']);
  *   1. Cinesrc / Vidcore (https://cinesrc.st/)
  *   2. Vidnest (https://vidnest.fun/)
  *   3. Vidlink (https://vidlink.pro/)
- *   4. Vidly (pending embed docs — site blanked in browser)
+ *   4. Vidly (https://vidly.pro/)
  *   5. Vidbolt (https://vidbolt.xyz/)
  *
  * - `mode`: 'direct' (resolved to HLS/MP4 for NovaPlayer) or 'embed' (iframe)
@@ -149,6 +149,28 @@ export const STREAM_PROVIDERS = [
       subtitles: true,
       autoNext: true,
       postMessageEvents: true,
+    },
+  },
+  {
+    id: 'vidly',
+    name: 'Vidly',
+    shortName: 'Vidly',
+    website: 'https://vidly.pro/',
+    base: 'https://vidly.pro',
+    mode: 'embed',
+    authorized: false,
+    priority: 40,
+    timeoutMs: 12000,
+    origins: ['https://vidly.pro'],
+    capabilities: {
+      movies: true,
+      tv: true,
+      anime: true,
+      resumeTime: false,
+      subtitles: false,
+      autoNext: false,
+      postMessageEvents: true,
+      availabilityApi: true,
     },
   },
   {
@@ -439,6 +461,31 @@ export function buildProviderEmbedUrl(providerId, mediaInput, options = {}) {
       break;
     }
 
+    case 'vidly': {
+      let path = null;
+      if (media.type === 'movie') {
+        if (!media.tmdbId) return null;
+        path = `/movie/${encodeURIComponent(media.tmdbId)}`;
+      } else if (media.type === 'tv') {
+        if (!media.tmdbId || !season || !episode) return null;
+        path = `/tv/${encodeURIComponent(media.tmdbId)}/${season}/${episode}`;
+      } else if (media.type === 'anime') {
+        if (!media.malId || !episode || !media.subOrDub) return null;
+        path = `/anime/mal/${encodeURIComponent(media.malId)}/${episode}/${encodeURIComponent(media.subOrDub)}`;
+      } else {
+        return null;
+      }
+
+      const params = new URLSearchParams();
+      if (options.exit === true) {
+        params.set('exit', '1');
+      }
+
+      const query = params.toString();
+      rawUrl = query ? `https://vidly.pro${path}?${query}` : `https://vidly.pro${path}`;
+      break;
+    }
+
     case 'vidbolt': {
       let path = null;
       if (media.type === 'movie') {
@@ -600,6 +647,65 @@ async function fetchJsonWithTimeout(url, { signal, timeoutMs = 10000, fetchImpl 
 }
 
 /**
+ * Queries Vidly's open CORS Availability API (`https://vidly.pro/api/available`).
+ * Returns `{ checked: boolean, available: boolean | null, embed: string | null, reason: string | null }`.
+ * Note: HTTP 503 / network hiccups return `{ checked: false, available: null }` ("try again, not a no").
+ */
+export async function checkVidlyAvailability(mediaInput, { signal, timeoutMs = 4000, fetchImpl = fetch } = {}) {
+  const { valid, media } = validateMediaContext(mediaInput);
+  if (!valid || !media) {
+    return { checked: false, available: null, embed: null, reason: 'invalid_media' };
+  }
+
+  const params = new URLSearchParams();
+  if (media.type === 'movie') {
+    if (!media.tmdbId) return { checked: false, available: null, embed: null, reason: 'missing_tmdb' };
+    params.set('type', 'movie');
+    params.set('tmdb', media.tmdbId);
+  } else if (media.type === 'tv') {
+    if (!media.tmdbId) return { checked: false, available: null, embed: null, reason: 'missing_tmdb' };
+    params.set('type', 'tv');
+    params.set('tmdb', media.tmdbId);
+    params.set('s', String(media.season));
+    params.set('e', String(media.episode));
+  } else if (media.type === 'anime') {
+    params.set('type', 'anime');
+    if (media.anilistId) params.set('anilist', media.anilistId);
+    else if (media.malId) params.set('mal', media.malId);
+    else return { checked: false, available: null, embed: null, reason: 'missing_anime_id' };
+    if (media.episode) params.set('e', String(media.episode));
+  } else {
+    return { checked: false, available: null, embed: null, reason: 'unsupported_type' };
+  }
+
+  try {
+    const data = await fetchJsonWithTimeout(`https://vidly.pro/api/available?${params.toString()}`, {
+      signal,
+      timeoutMs,
+      fetchImpl,
+    });
+    if (typeof data?.available !== 'boolean') {
+      return { checked: false, available: null, embed: null, reason: null };
+    }
+    let validatedEmbed = null;
+    if (typeof data.embed === 'string') {
+      const check = parseAndValidateUrl(data.embed);
+      if (check.valid && validateEmbedOrigin(check.url, ['https://vidly.pro'])) {
+        validatedEmbed = check.url;
+      }
+    }
+    return {
+      checked: true,
+      available: data.available,
+      embed: validatedEmbed,
+      reason: typeof data.reason === 'string' ? data.reason : null,
+    };
+  } catch {
+    return { checked: false, available: null, embed: null, reason: null };
+  }
+}
+
+/**
  * Resolves a direct stream URL (HLS/MP4/WebM) for a 'direct' provider.
  * Returns `{ url, format, mimeType, subtitles, providerId, authorized }`.
  */
@@ -752,6 +858,80 @@ export function parseProviderMessage(event, activeProvider, media) {
       internalNavigation: Boolean(data.internalNavigation),
       error: eventName === 'error' && data.error ? String(data.error) : null,
     };
+  }
+
+  // Handle Vidly postMessage events (`SYNC_HISTORY`, `VIDLY_PLAYER_EVENT`, `VIDLY_EXIT`)
+  if (activeProvider.id === 'vidly' && typeof data.type === 'string') {
+    if (data.type === 'VIDLY_EXIT') {
+      return {
+        event: 'exit',
+        currentTime: null,
+        duration: null,
+        progress: null,
+        season: null,
+        episode: null,
+      };
+    }
+
+    if (data.type === 'SYNC_HISTORY' && data.data && typeof data.data === 'object') {
+      const payload = data.data;
+      if (payload.media_id !== undefined && payload.media_id !== null && media?.mediaId) {
+        if (String(payload.media_id).trim() !== String(media.mediaId).trim()) {
+          return null;
+        }
+      }
+      const rawWatched = payload.watched;
+      const currentTime =
+        typeof rawWatched === 'number' && Number.isFinite(rawWatched) && rawWatched >= 0 && rawWatched < 86400
+          ? rawWatched
+          : null;
+      const rawDuration = payload.duration;
+      const duration =
+        typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0 && rawDuration < 86400
+          ? rawDuration
+          : null;
+      const progress =
+        currentTime !== null && duration !== null && duration > 0
+          ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
+          : null;
+      if (currentTime === null && duration === null) return null;
+      return {
+        event: 'sync_history',
+        currentTime,
+        duration,
+        progress,
+        season: null,
+        episode: null,
+      };
+    }
+
+    if (data.type === 'VIDLY_PLAYER_EVENT' && data.data && typeof data.data === 'object') {
+      const payload = data.data;
+      const eventName = typeof payload.event === 'string' ? payload.event.toLowerCase() : null;
+      const rawTime = payload.currentTime;
+      const currentTime =
+        typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime >= 0 && rawTime < 86400
+          ? rawTime
+          : null;
+      const rawDuration = payload.duration;
+      const duration =
+        typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0 && rawDuration < 86400
+          ? rawDuration
+          : null;
+      if (!eventName && currentTime === null) return null;
+      return {
+        event: eventName,
+        currentTime,
+        duration,
+        progress: currentTime !== null && duration !== null && duration > 0
+          ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
+          : null,
+        season: null,
+        episode: null,
+      };
+    }
+
+    return null;
   }
 
   // Handle Vidbolt postMessage events (`ready`, `play`, `pause`, `timeupdate`, `durationchange`, `ended`)

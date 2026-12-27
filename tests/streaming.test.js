@@ -14,6 +14,7 @@ import {
 import {
   STREAM_PROVIDERS,
   buildProviderEmbedUrl,
+  checkVidlyAvailability,
   resolveDirectSource,
   parseProviderMessage,
   StreamErrorCode,
@@ -124,7 +125,7 @@ describe('URL parsing, validation, and stream format detection', () => {
 describe('Provider URL building and provider-specific compatibility', () => {
   it('preserves exact provider roster order with Cinesrc first', () => {
     const embedIds = STREAM_PROVIDERS.filter((p) => p.mode === 'embed').map((p) => p.id);
-    assert.deepEqual(embedIds, ['cinesrc', 'vidnest', 'vidlink', 'vidbolt']);
+    assert.deepEqual(embedIds, ['cinesrc', 'vidnest', 'vidlink', 'vidly', 'vidbolt']);
   });
 
   it('builds Cinesrc movie and TV embed URLs with documented query parameters', () => {
@@ -259,6 +260,53 @@ describe('Provider URL building and provider-specific compatibility', () => {
     );
     assert.ok(!unsafeSub.includes('sub_file='));
     assert.ok(!unsafeSub.includes('fallback_url='));
+  });
+
+  it('builds Vidly movie, TV, and MAL anime embed URLs and handles Vidly Availability API', async () => {
+    assert.equal(
+      buildProviderEmbedUrl('vidly', { id: 1010581, type: 'movie' }),
+      'https://vidly.pro/movie/1010581'
+    );
+    assert.equal(
+      buildProviderEmbedUrl('vidly', { id: 66732, type: 'tv', season: 1, episode: 1 }),
+      'https://vidly.pro/tv/66732/1/1'
+    );
+    assert.equal(
+      buildProviderEmbedUrl('vidly', { malId: 52991, type: 'anime', episode: 1, subOrDub: 'sub' }, { exit: true }),
+      'https://vidly.pro/anime/mal/52991/1/sub?exit=1'
+    );
+    assert.equal(buildProviderEmbedUrl('vidly', { id: 'tt0137523', type: 'movie' }), null);
+
+    // Availability API: available = true
+    const availOk = await checkVidlyAvailability(
+      { id: 550, type: 'movie' },
+      {
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ available: true, embed: 'https://vidly.pro/movie/550' }),
+        }),
+      }
+    );
+    assert.equal(availOk.checked, true);
+    assert.equal(availOk.available, true);
+    assert.equal(availOk.embed, 'https://vidly.pro/movie/550');
+
+    // Availability API: 503 hiccup is not treated as unavailable
+    const avail503 = await checkVidlyAvailability(
+      { id: 550, type: 'movie' },
+      {
+        fetchImpl: async () => ({
+          ok: false,
+          status: 503,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ error: 'Service unavailable' }),
+        }),
+      }
+    );
+    assert.equal(avail503.checked, false);
+    assert.equal(avail503.available, null);
   });
 
   it('builds Vidbolt movie, TV, AniList anime, and MAL anime embed URLs with documented query params', () => {
@@ -636,6 +684,42 @@ describe('Embed postMessage parsing and episode continuity', () => {
     const parsedErr = parseProviderMessage(errEvt, cinesrc, { mediaId: '1396', type: 'tv' });
     assert.equal(parsedErr.event, 'error');
     assert.equal(parsedErr.error, 'Stream unavailable');
+  });
+
+  it('parses Vidly postMessage events (SYNC_HISTORY, VIDLY_PLAYER_EVENT, VIDLY_EXIT) from https://vidly.pro', () => {
+    const vidly = STREAM_PROVIDERS.find((p) => p.id === 'vidly');
+
+    const syncEvt = {
+      origin: 'https://vidly.pro',
+      data: {
+        type: 'SYNC_HISTORY',
+        data: { media_id: '1010581', media_type: 'movie', title: 'Test', duration: 7200, watched: 360 },
+      },
+    };
+    const parsedSync = parseProviderMessage(syncEvt, vidly, { mediaId: '1010581', type: 'movie' });
+    assert.equal(parsedSync.event, 'sync_history');
+    assert.equal(parsedSync.currentTime, 360);
+    assert.equal(parsedSync.duration, 7200);
+
+    // Mismatched media_id is rejected
+    assert.equal(parseProviderMessage(syncEvt, vidly, { mediaId: '999999', type: 'movie' }), null);
+
+    const playerEvt = {
+      origin: 'https://vidly.pro',
+      data: {
+        type: 'VIDLY_PLAYER_EVENT',
+        data: { event: 'pause', currentTime: 400, duration: 7200 },
+      },
+    };
+    const parsedPlayer = parseProviderMessage(playerEvt, vidly, { mediaId: '1010581', type: 'movie' });
+    assert.equal(parsedPlayer.event, 'pause');
+    assert.equal(parsedPlayer.currentTime, 400);
+
+    const exitEvt = {
+      origin: 'https://vidly.pro',
+      data: { type: 'VIDLY_EXIT' },
+    };
+    assert.equal(parseProviderMessage(exitEvt, vidly, { mediaId: '1010581', type: 'movie' }).event, 'exit');
   });
 
   it('parses Vidbolt postMessage events (ready, timeupdate, durationchange, ended) from https://vidbolt.xyz', () => {
