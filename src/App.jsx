@@ -17,6 +17,7 @@ import {
   fetchKDrama, fetchAnime,
 } from './tmdb.js';
 import { parsePlaybackDeepLink } from './streaming/urlValidator.js';
+import { DEFAULT_EMBED_PROVIDER_ID } from './streaming/providers.js';
 
 export const AppContext = React.createContext();
 
@@ -288,7 +289,7 @@ export default function App() {
         backdrop: item.backdrop,
         season: item.type === 'tv' ? Number(season) || 1 : undefined,
         episode: item.type === 'tv' ? Number(episode) || 1 : undefined,
-        provider: provider || 'videasy',
+        provider: provider || DEFAULT_EMBED_PROVIDER_ID,
         watchedAt: Date.now(),
       };
       const filtered = prev.filter(h => !(h.id === entry.id && h.season === entry.season && h.episode === entry.episode));

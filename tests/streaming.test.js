@@ -98,14 +98,14 @@ describe('URL parsing, validation, and stream format detection', () => {
   });
 
   it('safely parses playback deep links and rejects malformed query strings', () => {
-    const parsed = parsePlaybackDeepLink('?play=tv&id=1399&s=3&e=4&provider=vidking&t=245');
+    const parsed = parsePlaybackDeepLink('?play=tv&id=1399&s=3&e=4&provider=vidnest&t=245');
     assert.deepEqual(parsed, {
       type: 'tv',
       id: '1399',
       season: 3,
       episode: 4,
       startTime: 245,
-      provider: 'vidking',
+      provider: 'vidnest',
     });
 
     assert.equal(parsePlaybackDeepLink('?play=invalid&id=123'), null);
@@ -114,36 +114,76 @@ describe('URL parsing, validation, and stream format detection', () => {
   });
 
   it('enforces strict origin validation for embed postMessages', () => {
-    assert.equal(validateEmbedOrigin('https://www.vidking.net', ['https://www.vidking.net']), true);
-    assert.equal(validateEmbedOrigin('https://evil.example.com', ['https://www.vidking.net']), false);
-    assert.equal(validateEmbedOrigin('https://vidking.net.evil.com', ['https://vidking.net']), false);
+    assert.equal(validateEmbedOrigin('https://vidnest.fun', ['https://vidnest.fun']), true);
+    assert.equal(validateEmbedOrigin('https://evil.example.com', ['https://vidnest.fun']), false);
+    assert.equal(validateEmbedOrigin('https://vidnest.fun.evil.com', ['https://vidnest.fun']), false);
   });
 });
 
 // ── 2. Provider URL Building & Compatibility ──
 describe('Provider URL building and provider-specific compatibility', () => {
-  it('builds valid embed URLs with resume startTime for supported providers', () => {
-    const vidkingUrl = buildProviderEmbedUrl(
-      'vidking',
-      { id: 1399, type: 'tv', season: 1, episode: 8 },
-      { startTime: 185, autoPlay: true }
+  it('builds Vidnest movie, TV, anime, and animepahe embed URLs matching documented format', () => {
+    assert.equal(
+      buildProviderEmbedUrl('vidnest', { id: 324857, type: 'movie' }),
+      'https://vidnest.fun/movie/324857'
     );
-    assert.ok(vidkingUrl.startsWith('https://www.vidking.net/embed/tv/1399/1/8?'));
-    assert.ok(vidkingUrl.includes('progress=185'));
-    assert.ok(vidkingUrl.includes('autoPlay=true'));
 
-    const videasyUrl = buildProviderEmbedUrl(
-      'videasy',
-      { id: 550, type: 'movie' },
-      { startTime: 90 }
+    assert.equal(
+      buildProviderEmbedUrl('vidnest', { id: 94997, type: 'tv', season: 1, episode: 1 }),
+      'https://vidnest.fun/tv/94997/1/1'
     );
-    assert.ok(videasyUrl.startsWith('https://player.videasy.net/movie/550?'));
-    assert.ok(videasyUrl.includes('progress=90'));
+
+    assert.equal(
+      buildProviderEmbedUrl('vidnest', { anilistId: 154587, type: 'anime', episode: 1, subOrDub: 'hindi' }),
+      'https://vidnest.fun/anime/154587/1/hindi'
+    );
+
+    assert.equal(
+      buildProviderEmbedUrl('vidnest', { anilistId: 16498, type: 'animepahe', episode: 1, subOrDub: 'sub' }),
+      'https://vidnest.fun/animepahe/16498/1/sub'
+    );
+  });
+
+  it('supports Vidnest documented query params (startAt/progress, server allowlist, hideControls) and rejects invalid values', () => {
+    const withServerAndStart = buildProviderEmbedUrl(
+      'vidnest',
+      { id: 324857, type: 'movie' },
+      { server: 'gama', startTime: 100 }
+    );
+    assert.equal(withServerAndStart, 'https://vidnest.fun/movie/324857?server=gama&startAt=100');
+
+    const withProgress = buildProviderEmbedUrl(
+      'vidnest',
+      { id: 94997, type: 'tv', season: 1, episode: 1 },
+      { startTime: 90, timeParam: 'progress', server: 'alfa' }
+    );
+    assert.equal(withProgress, 'https://vidnest.fun/tv/94997/1/1?server=alfa&progress=90');
+
+    // Invalid server and undocumented controls are stripped; TV-only controls are ignored on movies
+    const movieHidden = buildProviderEmbedUrl(
+      'vidnest',
+      { id: 324857, type: 'movie' },
+      {
+        server: 'invalid_server',
+        hideControls: ['servericon', 'timeslider', 'prevepisode', 'nextepisode', 'evilparam'],
+      }
+    );
+    assert.equal(movieHidden, 'https://vidnest.fun/movie/324857?servericon=hide&timeslider=hide');
+
+    // TV-only controls allowed on TV shows
+    const tvHidden = buildProviderEmbedUrl(
+      'vidnest',
+      { id: 94997, type: 'tv', season: 1, episode: 1 },
+      { hideControls: { prevepisode: 'hide', nextepisode: 'hide', bottomsettings: 'off' } }
+    );
+    assert.equal(tvHidden, 'https://vidnest.fun/tv/94997/1/1?prevepisode=hide&nextepisode=hide&bottomsettings=hide');
+
+    // Vidnest movie/tv requires numeric TMDB ID, not IMDb ID
+    assert.equal(buildProviderEmbedUrl('vidnest', { id: 'tt0137523', type: 'movie' }), null);
   });
 
   it('returns null instead of silently falling back when given a direct or unknown provider', () => {
     assert.equal(buildProviderEmbedUrl('nova_native', { id: 550, type: 'movie' }), null);
-    assert.equal(buildProviderEmbedUrl('flixquest', { id: 550, type: 'movie' }), null);
     assert.equal(buildProviderEmbedUrl('nonexistent', { id: 550, type: 'movie' }), null);
   });
 });
@@ -219,7 +259,7 @@ describe('Source selection, provider failures, failover, and recovery', () => {
 
     // 3. Request timeout
     const resTimeout = await loadSourceForProvider({
-      providerId: 'flixquest',
+      providerId: 'nova_native',
       media: { id: 550, type: 'movie' },
       options: { timeoutMs: 25 },
       monitor,
@@ -241,7 +281,7 @@ describe('Source selection, provider failures, failover, and recovery', () => {
     const tried = new Set();
     const visited = [];
 
-    let current = 'videasy';
+    let current = STREAM_PROVIDERS[0].id;
     while (current) {
       visited.push(current);
       tried.add(current);
@@ -264,27 +304,27 @@ describe('Source selection, provider failures, failover, and recovery', () => {
     let fakeNow = 1_000_000;
     const monitor = new SourceAvailabilityMonitor({ persist: false, now: () => fakeNow });
 
-    monitor.recordFailure('videasy', 'Error 1');
-    assert.equal(monitor.getHealth('videasy').status, 'degraded');
-    assert.equal(monitor.isAvailable('videasy'), true);
+    monitor.recordFailure('vidnest', 'Error 1');
+    assert.equal(monitor.getHealth('vidnest').status, 'degraded');
+    assert.equal(monitor.isAvailable('vidnest'), true);
 
-    monitor.recordFailure('videasy', 'Error 2');
-    assert.equal(monitor.getHealth('videasy').status, 'unavailable');
-    assert.equal(monitor.isAvailable('videasy'), false);
+    monitor.recordFailure('vidnest', 'Error 2');
+    assert.equal(monitor.getHealth('vidnest').status, 'unavailable');
+    assert.equal(monitor.isAvailable('vidnest'), false);
 
     // Advance past 30s cooldown -> auto-recovers to degraded
     fakeNow += 31_000;
-    assert.equal(monitor.getHealth('videasy').status, 'degraded');
-    assert.equal(monitor.isAvailable('videasy'), true);
+    assert.equal(monitor.getHealth('vidnest').status, 'degraded');
+    assert.equal(monitor.isAvailable('vidnest'), true);
 
     // Successful playback restores healthy status
-    monitor.recordSuccess('videasy', 120);
-    assert.equal(monitor.getHealth('videasy').status, 'healthy');
-    assert.equal(monitor.getHealth('videasy').lastLatencyMs, 120);
+    monitor.recordSuccess('vidnest', 120);
+    assert.equal(monitor.getHealth('vidnest').status, 'healthy');
+    assert.equal(monitor.getHealth('vidnest').lastLatencyMs, 120);
 
     // Reset clears health history
-    monitor.reset('videasy');
-    assert.equal(monitor.getHealth('videasy').status, 'unknown');
+    monitor.reset('vidnest');
+    assert.equal(monitor.getHealth('vidnest').status, 'unknown');
   });
 });
 
@@ -298,12 +338,12 @@ describe('Playback state preservation across source switches and episodes', () =
 
     // Save S1E1 at 320s / 3000s
     savePlaybackPosition(
-      { mediaId: 1399, type: 'tv', season: 1, episode: 1, currentTime: 320, duration: 3000, providerId: 'videasy' },
+      { mediaId: 1399, type: 'tv', season: 1, episode: 1, currentTime: 320, duration: 3000, providerId: 'vidnest' },
       storage
     );
     // Save S1E2 at 640s / 3000s
     savePlaybackPosition(
-      { mediaId: 1399, type: 'tv', season: 1, episode: 2, currentTime: 640, duration: 3000, providerId: 'vidking' },
+      { mediaId: 1399, type: 'tv', season: 1, episode: 2, currentTime: 640, duration: 3000, providerId: 'vidnest' },
       storage
     );
 
@@ -314,7 +354,7 @@ describe('Playback state preservation across source switches and episodes', () =
 
     // Completing S1E1 (>= 95%) clears its resume marker without affecting S1E2
     savePlaybackPosition(
-      { mediaId: 1399, type: 'tv', season: 1, episode: 1, currentTime: 2900, duration: 3000, providerId: 'videasy' },
+      { mediaId: 1399, type: 'tv', season: 1, episode: 1, currentTime: 2900, duration: 3000, providerId: 'vidnest' },
       storage
     );
     assert.equal(getPlaybackPosition({ mediaId: 1399, type: 'tv', season: 1, episode: 1 }, storage), null);
@@ -326,22 +366,27 @@ describe('Playback state preservation across source switches and episodes', () =
 
   it('persists and clamps volume, mute, playbackRate, and preferredProvider', () => {
     const storage = createMemoryStorage();
-    savePlayerPreferences({ volume: 0.65, muted: true, playbackRate: 1.5, preferredProvider: 'vidking' }, storage);
+    savePlayerPreferences({ volume: 0.65, muted: true, playbackRate: 1.5, preferredProvider: 'vidnest' }, storage);
     const prefs = getPlayerPreferences(storage);
     assert.equal(prefs.volume, 0.65);
     assert.equal(prefs.muted, true);
     assert.equal(prefs.playbackRate, 1.5);
-    assert.equal(prefs.preferredProvider, 'vidking');
+    assert.equal(prefs.preferredProvider, 'vidnest');
   });
 });
 
 // ── 5. Episode Transitions & Embed PostMessage Parsing ──
 describe('Embed postMessage parsing and episode continuity', () => {
-  const vidking = STREAM_PROVIDERS.find((p) => p.id === 'vidking');
+  const mockEventProvider = {
+    id: 'mock_embed',
+    mode: 'embed',
+    origins: ['https://player.example.com'],
+    capabilities: { postMessageEvents: true },
+  };
 
-  it('parses valid VidKing PLAYER_EVENT progress and ended events from allowed origin', () => {
+  it('parses valid PLAYER_EVENT progress and ended events from allowed origin', () => {
     const progressEvt = {
-      origin: 'https://www.vidking.net',
+      origin: 'https://player.example.com',
       data: JSON.stringify({
         type: 'PLAYER_EVENT',
         data: {
@@ -356,12 +401,21 @@ describe('Embed postMessage parsing and episode continuity', () => {
       }),
     };
 
-    const parsed = parseProviderMessage(progressEvt, vidking, { mediaId: '1399', type: 'tv' });
+    const parsed = parseProviderMessage(progressEvt, mockEventProvider, { mediaId: '1399', type: 'tv' });
     assert.equal(parsed.event, 'timeupdate');
     assert.equal(parsed.currentTime, 142.5);
     assert.equal(parsed.duration, 3600);
     assert.equal(parsed.season, 1);
     assert.equal(parsed.episode, 2);
+  });
+
+  it('ignores postMessage events for providers that do not declare postMessageEvents support', () => {
+    const vidnest = STREAM_PROVIDERS.find((p) => p.id === 'vidnest');
+    const evt = {
+      origin: 'https://vidnest.fun',
+      data: JSON.stringify({ event: 'timeupdate', currentTime: 50, id: '94997' }),
+    };
+    assert.equal(parseProviderMessage(evt, vidnest, { mediaId: '94997', type: 'tv' }), null);
   });
 
   it('rejects spoofed origins and mismatched media IDs', () => {
@@ -372,16 +426,16 @@ describe('Embed postMessage parsing and episode continuity', () => {
         data: { event: 'ended', id: '1399', season: 1, episode: 3 },
       }),
     };
-    assert.equal(parseProviderMessage(spoofed, vidking, { mediaId: '1399', type: 'tv' }), null);
+    assert.equal(parseProviderMessage(spoofed, mockEventProvider, { mediaId: '1399', type: 'tv' }), null);
 
     const wrongId = {
-      origin: 'https://www.vidking.net',
+      origin: 'https://player.example.com',
       data: JSON.stringify({
         type: 'PLAYER_EVENT',
         data: { event: 'ended', id: '999999', season: 1, episode: 3 },
       }),
     };
-    assert.equal(parseProviderMessage(wrongId, vidking, { mediaId: '1399', type: 'tv' }), null);
+    assert.equal(parseProviderMessage(wrongId, mockEventProvider, { mediaId: '1399', type: 'tv' }), null);
   });
 });
 

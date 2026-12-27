@@ -1845,6 +1845,7 @@ export default function VideoPlayer() {
             webkitallowfullscreen="true"
             mozallowfullscreen="true"
             frameBorder="0"
+            scrolling="no"
             title={item.title}
             onLoad={handleEmbedLoad}
             onError={() => {

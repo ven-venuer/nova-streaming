@@ -34,105 +34,79 @@ export function createStreamError(code, message, details = {}) {
 }
 
 /**
+ * Documented Vidnest initial server allowlist and hideable control keys.
+ */
+export const VIDNEST_SERVERS = Object.freeze([
+  'lamda',
+  'primesrc',
+  'sigma',
+  'alfa',
+  'beta',
+  'gama',
+  'catflix',
+  'hexa',
+  'delta',
+]);
+
+const VIDNEST_SERVER_SET = new Set(VIDNEST_SERVERS);
+
+export const VIDNEST_HIDEABLE_CONTROLS = Object.freeze([
+  'servericon',
+  'topcaption',
+  'topsettings',
+  'centerseekbackward',
+  'centerplay',
+  'centerseekforward',
+  'timeslider',
+  'mute',
+  'volume',
+  'timegroup',
+  'bottomcaption',
+  'bottomsettings',
+  'pip',
+  'cast',
+  'fullscreen',
+  'prevepisode',
+  'nextepisode',
+]);
+
+const VIDNEST_CONTROL_SET = new Set(VIDNEST_HIDEABLE_CONTROLS);
+const VIDNEST_TV_ONLY_CONTROLS = new Set(['prevepisode', 'nextepisode']);
+
+/**
  * Declarative provider registry.
+ * Roster order for embed providers:
+ *   1. Cinesrc / Vidcore (pending supplied embed docs)
+ *   2. Vidnest (https://vidnest.fun/)
+ *   3. Vidlink (pending supplied embed docs)
+ *   4. Vidly (pending supplied embed docs)
+ *   5. Vidbolt (pending supplied embed docs)
+ *
  * - `mode`: 'direct' (resolved to HLS/MP4 for NovaPlayer) or 'embed' (iframe)
  * - `authorized`: true for first-party/authorized direct stream endpoints
  * - `origins`: allowed postMessage origins for embed providers
  */
 export const STREAM_PROVIDERS = [
   {
-    id: 'videasy',
-    name: 'VidEasy (Default)',
-    shortName: 'VidEasy',
-    base: 'https://player.videasy.net',
-    mode: 'embed',
-    authorized: false,
-    priority: 10,
-    timeoutMs: 12000,
-    origins: ['https://player.videasy.net'],
-    capabilities: {
-      movies: true,
-      tv: true,
-      resumeTime: true,
-      subtitles: false,
-      autoNext: true,
-      postMessageEvents: true,
-    },
-  },
-  {
-    id: 'vidsync',
-    name: 'VidSync',
-    shortName: 'VidSync',
-    base: 'https://vidsync.xyz/embed',
+    id: 'vidnest',
+    name: 'Vidnest',
+    shortName: 'Vidnest',
+    website: 'https://vidnest.fun/',
+    base: 'https://vidnest.fun',
     mode: 'embed',
     authorized: false,
     priority: 20,
     timeoutMs: 12000,
-    origins: ['https://vidsync.xyz'],
+    origins: ['https://vidnest.fun'],
     capabilities: {
       movies: true,
       tv: true,
-      resumeTime: false,
-      subtitles: false,
-      autoNext: true,
-      postMessageEvents: true,
-    },
-  },
-  {
-    id: 'vidsrc',
-    name: 'VidSrc',
-    shortName: 'VidSrc',
-    base: 'https://vidsrc.to/embed',
-    mode: 'embed',
-    authorized: false,
-    priority: 30,
-    timeoutMs: 12000,
-    origins: ['https://vidsrc.to'],
-    capabilities: {
-      movies: true,
-      tv: true,
-      resumeTime: false,
-      subtitles: true,
-      autoNext: false,
-      postMessageEvents: true,
-    },
-  },
-  {
-    id: 'vidking',
-    name: 'VidKing',
-    shortName: 'VidKing',
-    base: 'https://www.vidking.net/embed',
-    mode: 'embed',
-    authorized: false,
-    priority: 40,
-    timeoutMs: 12000,
-    origins: ['https://www.vidking.net', 'https://vidking.net'],
-    capabilities: {
-      movies: true,
-      tv: true,
+      anime: true,
+      animepahe: true,
       resumeTime: true,
       subtitles: false,
-      autoNext: true,
-      postMessageEvents: true,
-    },
-  },
-  {
-    id: 'vidphantom',
-    name: 'VidPhantom',
-    shortName: 'VidPhantom',
-    base: 'https://vidphantom.com',
-    mode: 'embed',
-    authorized: false,
-    priority: 50,
-    timeoutMs: 12000,
-    origins: ['https://vidphantom.com'],
-    capabilities: {
-      movies: true,
-      tv: true,
-      resumeTime: false,
-      subtitles: false,
-      autoNext: true,
-      postMessageEvents: true,
+      autoNext: false,
+      postMessageEvents: false,
     },
   },
   {
@@ -142,7 +116,7 @@ export const STREAM_PROVIDERS = [
     base: 'internal',
     mode: 'direct',
     authorized: true,
-    priority: 5,
+    priority: 90,
     timeoutMs: 10000,
     origins: [],
     capabilities: {
@@ -156,51 +130,9 @@ export const STREAM_PROVIDERS = [
       mp4: true,
     },
   },
-  {
-    id: 'zenith',
-    name: 'Zenith',
-    shortName: 'Zenith',
-    base: 'https://movie-scraper-sooty.vercel.app',
-    mode: 'direct',
-    authorized: false,
-    priority: 60,
-    timeoutMs: 10000,
-    origins: ['https://movie-scraper-sooty.vercel.app'],
-    capabilities: {
-      movies: true,
-      tv: true,
-      resumeTime: true,
-      subtitles: true,
-      autoNext: true,
-      postMessageEvents: false,
-      hls: true,
-      mp4: true,
-    },
-  },
-  {
-    id: 'flixquest',
-    name: 'FlixQuest (vixsrc)',
-    shortName: 'FlixQuest',
-    base: 'https://flixquest-scraper-five.vercel.app',
-    mode: 'direct',
-    authorized: false,
-    priority: 70,
-    timeoutMs: 10000,
-    origins: ['https://flixquest-scraper-five.vercel.app'],
-    capabilities: {
-      movies: true,
-      tv: true,
-      resumeTime: true,
-      subtitles: true,
-      autoNext: true,
-      postMessageEvents: false,
-      hls: true,
-      mp4: true,
-    },
-  },
 ];
 
-export const DEFAULT_EMBED_PROVIDER_ID = 'videasy';
+export const DEFAULT_EMBED_PROVIDER_ID = 'vidnest';
 
 export function getProviderById(providerId) {
   return STREAM_PROVIDERS.find((p) => p.id === providerId) || null;
@@ -215,6 +147,8 @@ export function isProviderCompatibleWithMedia(provider, media) {
   if (!provider || !media) return false;
   if (media.type === 'tv' && !provider.capabilities?.tv) return false;
   if (media.type === 'movie' && !provider.capabilities?.movies) return false;
+  if (media.type === 'anime' && !provider.capabilities?.anime) return false;
+  if (media.type === 'animepahe' && !provider.capabilities?.animepahe) return false;
   return true;
 }
 
@@ -229,83 +163,71 @@ export function buildProviderEmbedUrl(providerId, mediaInput, options = {}) {
   const { valid, media } = validateMediaContext(mediaInput);
   if (!valid || !media) return null;
 
-  const id = encodeURIComponent(media.mediaId);
   const isTv = media.type === 'tv';
   const season = media.season;
   const episode = media.episode;
 
-  const autoPlay = options.autoPlay !== false;
-  const autoNext = options.autoNext !== false;
   const startTime = Number.isFinite(options.startTime) && options.startTime >= 5
     ? Math.floor(options.startTime)
     : 0;
-  const color = typeof options.color === 'string' && /^[0-9a-fA-F]{6}$/.test(options.color)
-    ? options.color
-    : 'e50914';
 
   let rawUrl = null;
 
   switch (provider.id) {
-    case 'videasy': {
-      const params = new URLSearchParams({ color, overlay: 'true' });
-      if (isTv) {
-        params.set('nextEpisode', 'true');
-        params.set('episodeSelector', 'true');
-        if (autoNext) params.set('autoplayNextEpisode', 'true');
+    case 'vidnest': {
+      let path = null;
+      if (media.type === 'movie') {
+        if (!media.tmdbId) return null;
+        path = `/movie/${encodeURIComponent(media.tmdbId)}`;
+      } else if (media.type === 'tv') {
+        if (!media.tmdbId || !season || !episode) return null;
+        path = `/tv/${encodeURIComponent(media.tmdbId)}/${season}/${episode}`;
+      } else if (media.type === 'anime') {
+        if (!media.anilistId || !episode || !media.subOrDub) return null;
+        path = `/anime/${encodeURIComponent(media.anilistId)}/${episode}/${encodeURIComponent(media.subOrDub)}`;
+      } else if (media.type === 'animepahe') {
+        if (!media.anilistId || !episode || !media.subOrDub) return null;
+        path = `/animepahe/${encodeURIComponent(media.anilistId)}/${episode}/${encodeURIComponent(media.subOrDub)}`;
+      } else {
+        return null;
       }
-      if (startTime > 0) params.set('progress', String(startTime));
-      const path = isTv ? `/tv/${id}/${season}/${episode}` : `/movie/${id}`;
-      rawUrl = `https://player.videasy.net${path}?${params.toString()}`;
-      break;
-    }
 
-    case 'vidsync': {
-      const params = new URLSearchParams({
-        autoPlay: String(autoPlay),
-        theme: color,
-      });
-      if (isTv && autoNext) params.set('autoNext', 'true');
-      const path = isTv ? `/embed/tv/${id}/${season}/${episode}` : `/embed/movie/${id}`;
-      rawUrl = `https://vidsync.xyz${path}?${params.toString()}`;
-      break;
-    }
+      const params = new URLSearchParams();
 
-    case 'vidsrc': {
-      // VidSrc supports TMDB ID or IMDB ID (with tt prefix)
-      const vidsrcId = encodeURIComponent(media.tmdbId || media.imdbId || media.mediaId);
-      const path = isTv ? `/embed/tv/${vidsrcId}/${season}/${episode}` : `/embed/movie/${vidsrcId}`;
-      rawUrl = `https://vidsrc.to${path}`;
-      break;
-    }
-
-    case 'vidking': {
-      const params = new URLSearchParams({
-        color,
-        autoPlay: String(autoPlay),
-      });
-      if (isTv) {
-        params.set('nextEpisode', 'true');
-        params.set('episodeSelector', 'true');
+      if (typeof options.server === 'string') {
+        const normalizedServer = options.server.trim().toLowerCase();
+        if (VIDNEST_SERVER_SET.has(normalizedServer)) {
+          params.set('server', normalizedServer);
+        }
       }
-      if (startTime > 0) params.set('progress', String(startTime));
-      const path = isTv ? `/embed/tv/${id}/${season}/${episode}` : `/embed/movie/${id}`;
-      rawUrl = `https://www.vidking.net${path}?${params.toString()}`;
-      break;
-    }
 
-    case 'vidphantom': {
-      const params = new URLSearchParams({
-        primaryColor: color,
-        accentColor: color,
-        iconColor: 'ffffff',
-        backdropColor: '000000',
-        autoplay: String(autoPlay),
-        nextbutton: String(isTv && autoNext),
-        icons: 'rounded',
-        poster: 'false',
-      });
-      const path = isTv ? `/tv/${id}/${season}/${episode}` : `/movie/${id}`;
-      rawUrl = `https://vidphantom.com${path}?${params.toString()}`;
+      if (startTime > 0) {
+        const timeParam = options.timeParam === 'progress' ? 'progress' : 'startAt';
+        params.set(timeParam, String(startTime));
+      }
+
+      const hideControls = options.hideControls;
+      if (Array.isArray(hideControls)) {
+        for (const rawCtrl of hideControls) {
+          if (typeof rawCtrl !== 'string') continue;
+          const ctrl = rawCtrl.trim().toLowerCase();
+          if (!VIDNEST_CONTROL_SET.has(ctrl)) continue;
+          if (!isTv && VIDNEST_TV_ONLY_CONTROLS.has(ctrl)) continue;
+          params.set(ctrl, 'hide');
+        }
+      } else if (hideControls && typeof hideControls === 'object') {
+        for (const [rawCtrl, val] of Object.entries(hideControls)) {
+          const ctrl = String(rawCtrl).trim().toLowerCase();
+          if (!VIDNEST_CONTROL_SET.has(ctrl)) continue;
+          if (!isTv && VIDNEST_TV_ONLY_CONTROLS.has(ctrl)) continue;
+          if (val === true || val === 'hide' || val === 'false' || val === false || val === '0' || val === 0 || val === 'off' || val === '') {
+            params.set(ctrl, 'hide');
+          }
+        }
+      }
+
+      const query = params.toString();
+      rawUrl = query ? `https://vidnest.fun${path}?${query}` : `https://vidnest.fun${path}`;
       break;
     }
 
@@ -492,61 +414,6 @@ export async function resolveDirectSource(providerId, mediaInput, options = {}) 
     };
   }
 
-  // 2. Isolated external scraper adapters
-  if (provider.id === 'flixquest') {
-    const endpoint = media.type === 'tv'
-      ? `https://flixquest-scraper-five.vercel.app/vixsrc/stream-tv?tmdbId=${encodeURIComponent(media.mediaId)}&season=${media.season}&episode=${media.episode}`
-      : `https://flixquest-scraper-five.vercel.app/vixsrc/stream-movie?tmdbId=${encodeURIComponent(media.mediaId)}`;
-
-    const data = await fetchJsonWithTimeout(endpoint, { signal, timeoutMs, fetchImpl });
-    const rawUrl = data?.success && Array.isArray(data?.links) && data.links[0]?.url ? data.links[0].url : null;
-    if (!rawUrl) {
-      throw createStreamError(StreamErrorCode.NO_STREAM, data?.error || 'No streams found from FlixQuest.');
-    }
-    const checked = validateDirectStreamUrl(rawUrl, { mimeType: data.links[0]?.type || '' });
-    if (!checked.valid) {
-      throw createStreamError(StreamErrorCode.INVALID_URL, checked.error || 'Invalid FlixQuest stream URL.');
-    }
-    return {
-      url: checked.url,
-      format: checked.format,
-      mimeType: data.links[0]?.type || '',
-      subtitles: [],
-      providerId: provider.id,
-      authorized: false,
-    };
-  }
-
-  if (provider.id === 'zenith') {
-    const endpoint = media.type === 'tv'
-      ? `https://movie-scraper-sooty.vercel.app/api?id=${encodeURIComponent(media.mediaId)}&s=${media.season}&e=${media.episode}`
-      : `https://movie-scraper-sooty.vercel.app/api?id=${encodeURIComponent(media.mediaId)}`;
-
-    const data = await fetchJsonWithTimeout(endpoint, { signal, timeoutMs, fetchImpl });
-    if (!data?.url) {
-      throw createStreamError(StreamErrorCode.NO_STREAM, data?.error || 'No stream found from Zenith.');
-    }
-    const innerChecked = validateDirectStreamUrl(data.url);
-    if (!innerChecked.valid) {
-      throw createStreamError(StreamErrorCode.INVALID_URL, innerChecked.error || 'Invalid Zenith target URL.');
-    }
-    const proxiedUrl = `https://movie-scraper-sooty.vercel.app/api?url=${encodeURIComponent(innerChecked.url)}`;
-    const proxiedChecked = validateDirectStreamUrl(proxiedUrl, {
-      mimeType: innerChecked.format === 'hls' ? 'application/vnd.apple.mpegurl' : '',
-    });
-    if (!proxiedChecked.valid) {
-      throw createStreamError(StreamErrorCode.INVALID_URL, proxiedChecked.error || 'Invalid Zenith proxy URL.');
-    }
-    return {
-      url: proxiedChecked.url,
-      format: innerChecked.format !== 'unknown' ? innerChecked.format : proxiedChecked.format,
-      mimeType: innerChecked.format === 'hls' ? 'application/vnd.apple.mpegurl' : '',
-      subtitles: [],
-      providerId: provider.id,
-      authorized: false,
-    };
-  }
-
   throw createStreamError(StreamErrorCode.INVALID_PROVIDER, `Unsupported direct provider: "${providerId}".`);
 }
 
@@ -561,6 +428,7 @@ export async function resolveDirectSource(providerId, mediaInput, options = {}) 
  */
 export function parseProviderMessage(event, activeProvider, media) {
   if (!event || !activeProvider || activeProvider.mode !== 'embed') return null;
+  if (!activeProvider.capabilities?.postMessageEvents) return null;
 
   // Validate origin strictly against the active provider's allowed origins
   if (!validateEmbedOrigin(event.origin, activeProvider.origins)) {

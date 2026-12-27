@@ -15,19 +15,28 @@ export function validateMediaContext(input) {
     return { valid: false, media: null, error: 'Missing media context.' };
   }
 
-  const rawId = input.tmdbId ?? input.id;
-  const mediaId = rawId !== undefined && rawId !== null ? String(rawId).trim() : '';
-  if (!mediaId || !/^(tt\d{5,12}|\d{1,12})$/.test(mediaId)) {
-    return { valid: false, media: null, error: `Invalid media ID: "${mediaId}".` };
-  }
-
-  const type = input.type === 'tv' ? 'tv' : input.type === 'movie' ? 'movie' : null;
+  const type =
+    input.type === 'tv' || input.type === 'movie' || input.type === 'anime' || input.type === 'animepahe'
+      ? input.type
+      : null;
   if (!type) {
     return { valid: false, media: null, error: `Unsupported media type: "${input.type}".` };
   }
 
+  const isAnime = type === 'anime' || type === 'animepahe';
+  const rawId = isAnime ? (input.anilistId ?? input.id) : (input.tmdbId ?? input.id);
+  const mediaId = rawId !== undefined && rawId !== null ? String(rawId).trim() : '';
+  if (isAnime) {
+    if (!mediaId || !/^\d{1,12}$/.test(mediaId)) {
+      return { valid: false, media: null, error: `Invalid AniList ID: "${mediaId}".` };
+    }
+  } else if (!mediaId || !/^(tt\d{5,12}|\d{1,12})$/.test(mediaId)) {
+    return { valid: false, media: null, error: `Invalid media ID: "${mediaId}".` };
+  }
+
   let season = null;
   let episode = null;
+  let subOrDub = null;
   if (type === 'tv') {
     const s = Number(input.season ?? 1);
     const e = Number(input.episode ?? 1);
@@ -39,6 +48,18 @@ export function validateMediaContext(input) {
     }
     season = s;
     episode = e;
+  } else if (isAnime) {
+    const e = Number(input.episode ?? 1);
+    if (!Number.isInteger(e) || e < 1 || e > 5000) {
+      return { valid: false, media: null, error: `Invalid episode number: "${input.episode}".` };
+    }
+    const rawSubOrDub = input.subOrDub ?? input.audio ?? 'sub';
+    const normalizedSubOrDub = String(rawSubOrDub).trim().toLowerCase();
+    if (!normalizedSubOrDub || !/^[a-z0-9_-]{1,24}$/.test(normalizedSubOrDub)) {
+      return { valid: false, media: null, error: `Invalid sub/dub preference: "${rawSubOrDub}".` };
+    }
+    episode = e;
+    subOrDub = normalizedSubOrDub;
   }
 
   const imdbId =
@@ -50,11 +71,13 @@ export function validateMediaContext(input) {
     valid: true,
     media: {
       mediaId,
-      tmdbId: /^\d+$/.test(mediaId) ? mediaId : null,
-      imdbId: imdbId || (mediaId.startsWith('tt') ? mediaId : null),
+      tmdbId: !isAnime && /^\d+$/.test(mediaId) ? mediaId : null,
+      anilistId: isAnime ? mediaId : null,
+      imdbId: !isAnime ? (imdbId || (mediaId.startsWith('tt') ? mediaId : null)) : null,
       type,
       season,
       episode,
+      subOrDub,
       title: typeof input.title === 'string' ? input.title.trim() : '',
       streamUrl: typeof input.streamUrl === 'string' ? input.streamUrl.trim() : null,
       sources: Array.isArray(input.sources) ? input.sources : null,
