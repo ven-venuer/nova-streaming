@@ -1,4 +1,4 @@
-import React, { useContext, useState, useEffect, useRef, useCallback } from 'react';
+import React, { useContext, useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
 import { motion } from 'framer-motion';
 import {
   Play, Info, Plus, Check, X, ChevronLeft, ChevronRight,
@@ -9,16 +9,18 @@ import { AppContext } from '../App.jsx';
 import ContentRow, { SkeletonRow } from './ContentRow.jsx';
 import { getPlaybackPosition } from '../streaming/playbackState.js';
 
-const RowIcon = ({ Icon, color = 'var(--accent-primary)' }) => (
-  <span style={{
-    width: 26, height: 26, borderRadius: 7,
-    background: 'rgba(255,255,255,0.06)',
-    border: '1px solid rgba(255,255,255,0.08)',
-    display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
-  }}>
-    <Icon size={14} color={color} />
-  </span>
-);
+const RowIcon = memo(function RowIcon({ Icon, color = 'var(--accent-primary)' }) {
+  return (
+    <span style={{
+      width: 26, height: 26, borderRadius: 7,
+      background: 'rgba(255,255,255,0.06)',
+      border: '1px solid rgba(255,255,255,0.08)',
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+    }}>
+      <Icon size={14} color={color} />
+    </span>
+  );
+});
 
 function formatRemaining(pos) {
   if (!pos) return null;
@@ -47,8 +49,8 @@ function HeroSkeleton() {
   );
 }
 
-function HeroSection({ featured }) {
-  const { setSelectedTitle, playTitle, myList, toggleMyList, watchHistory } = useContext(AppContext);
+const HeroSection = memo(function HeroSection({ featured }) {
+  const { setSelectedTitle, playTitle, myList, myListSet, toggleMyList, watchHistory } = useContext(AppContext);
   const [idx, setIdx] = useState(0);
   const [paused, setPaused] = useState(false);
   const touchStartRef = useRef(null);
@@ -75,7 +77,7 @@ function HeroSection({ featured }) {
   if (!item) return null;
 
   const itemId = item.tmdbId || item.id;
-  const inList = (myList || []).includes(itemId);
+  const inList = myListSet ? myListSet.has(itemId) : (myList || []).includes(itemId);
   const resumeEntry = item.type === 'tv'
     ? (watchHistory || []).find(h => h.id === itemId)
     : null;
@@ -205,16 +207,11 @@ function HeroSection({ featured }) {
       )}
     </section>
   );
-}
+});
 
-function ContinueWatchingCard({ item, onPlay, onInfo, onRemove }) {
+const ContinueWatchingCard = memo(function ContinueWatchingCard({ item, onPlay, onInfo, onRemove }) {
   const [imgError, setImgError] = useState(false);
-  const pos = getPlaybackPosition({
-    mediaId: item.id,
-    type: item.type,
-    season: item._season || 1,
-    episode: item._episode || 1,
-  });
+  const pos = item._playbackPos;
   const progressPct = pos?.progress ? Math.min(100, Math.max(2, pos.progress)) : 0;
   const remaining = formatRemaining(pos);
   const imgSrc = item.thumbnail || item.backdrop || item.poster;
@@ -224,7 +221,7 @@ function ContinueWatchingCard({ item, onPlay, onInfo, onRemove }) {
     if (e.target !== e.currentTarget) return;
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      onPlay();
+      onPlay(item);
     }
   };
 
@@ -234,7 +231,7 @@ function ContinueWatchingCard({ item, onPlay, onInfo, onRemove }) {
       role="button"
       tabIndex={0}
       aria-label={`Resume ${item.title}${hasEp ? `, Season ${item._season} Episode ${item._episode || 1}` : ''}`}
-      onClick={onPlay}
+      onClick={() => onPlay(item)}
       onKeyDown={handleKeyDown}
     >
       <div className="cw-thumb">
@@ -291,7 +288,7 @@ function ContinueWatchingCard({ item, onPlay, onInfo, onRemove }) {
             className="cw-action-btn"
             aria-label={`More info about ${item.title}`}
             title="Details"
-            onClick={e => { e.stopPropagation(); onInfo(); }}
+            onClick={e => { e.stopPropagation(); onInfo(item); }}
           >
             <Info size={14} />
           </button>
@@ -300,7 +297,7 @@ function ContinueWatchingCard({ item, onPlay, onInfo, onRemove }) {
             className="cw-action-btn"
             aria-label={`Remove ${item.title} from Continue Watching`}
             title="Remove"
-            onClick={e => { e.stopPropagation(); onRemove(); }}
+            onClick={e => { e.stopPropagation(); onRemove(item.id); }}
           >
             <X size={14} />
           </button>
@@ -308,13 +305,25 @@ function ContinueWatchingCard({ item, onPlay, onInfo, onRemove }) {
       </div>
     </div>
   );
-}
+});
 
-function ContinueWatchingRow({ items, onSeeAll }) {
+const ContinueWatchingRow = memo(function ContinueWatchingRow({ items, onSeeAll }) {
   const { playTitle, setSelectedTitle, removeFromHistory } = useContext(AppContext);
   const ref = useRef(null);
   const [canLeft, setCanLeft] = useState(false);
   const [canRight, setCanRight] = useState(false);
+
+  const handlePlayItem = useCallback((item) => {
+    playTitle(item, item._season || 1, item._episode || 1);
+  }, [playTitle]);
+
+  const handleInfoItem = useCallback((item) => {
+    setSelectedTitle(item);
+  }, [setSelectedTitle]);
+
+  const handleRemoveItem = useCallback((id) => {
+    removeFromHistory(id);
+  }, [removeFromHistory]);
 
   const updateScrollState = useCallback(() => {
     const el = ref.current;
@@ -349,14 +358,7 @@ function ContinueWatchingRow({ items, onSeeAll }) {
   if (!items || items.length === 0) return null;
 
   return (
-    <motion.section
-      className="content-row"
-      aria-label="Continue Watching"
-      initial={{ opacity: 0, y: 24 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, margin: '-40px' }}
-      transition={{ duration: 0.4 }}
-    >
+    <section className="content-row" aria-label="Continue Watching">
       <div className="row-header">
         <h2 className="row-title">
           <RowIcon Icon={PlayCircle} color="var(--accent-green)" /> Continue Watching
@@ -381,9 +383,9 @@ function ContinueWatchingRow({ items, onSeeAll }) {
             <div key={`${item.id}-${i}`} className="card-animate" style={{ animationDelay: `${Math.min(i * 25, 250)}ms` }}>
               <ContinueWatchingCard
                 item={item}
-                onPlay={() => playTitle(item, item._season || 1, item._episode || 1)}
-                onInfo={() => setSelectedTitle(item)}
-                onRemove={() => removeFromHistory(item.id)}
+                onPlay={handlePlayItem}
+                onInfo={handleInfoItem}
+                onRemove={handleRemoveItem}
               />
             </div>
           ))}
@@ -399,9 +401,9 @@ function ContinueWatchingRow({ items, onSeeAll }) {
           </button>
         )}
       </div>
-    </motion.section>
+    </section>
   );
-}
+});
 
 const QUICK_CATEGORIES = [
   { key: 'movies', label: 'Movies' },
@@ -415,37 +417,54 @@ const QUICK_CATEGORIES = [
 export default function HomeView() {
   const { catalog, watchHistory, allTitles, loading, setCurrentView, setMyListTab } = useContext(AppContext);
 
-  const featured = (catalog.trending || []).filter(t => t.featured && t.backdrop);
+  const featured = useMemo(
+    () => (catalog.trending || []).filter(t => t.featured && t.backdrop),
+    [catalog.trending]
+  );
   const hasHero = loading || featured.length > 0;
 
-  // Build continue watching items from history (deduped by ID, preserving season/episode)
-  const continueItems = [];
-  const seen = new Set();
-  for (const h of (watchHistory || [])) {
-    if (!seen.has(h.id)) {
-      seen.add(h.id);
-      const full = allTitles.find(t => (t.tmdbId || t.id) === h.id);
-      continueItems.push({
-        ...(full || {}),
-        id: h.id,
-        tmdbId: h.id,
-        type: h.type,
-        title: h.title,
-        poster: full?.poster || h.poster,
-        backdrop: full?.backdrop || h.backdrop,
-        thumbnail: full?.thumbnail || h.backdrop,
-        _season: h.season,
-        _episode: h.episode,
-      });
+  // Build memoized continue watching items (deduped by ID, O(1) lookup + cached playback position)
+  const continueItems = useMemo(() => {
+    if (!watchHistory || watchHistory.length === 0) return [];
+    const titleMap = new Map();
+    for (const t of allTitles) {
+      titleMap.set(t.tmdbId || t.id, t);
     }
-    if (continueItems.length >= 20) break;
-  }
+    const items = [];
+    const seen = new Set();
+    for (const h of watchHistory) {
+      if (!seen.has(h.id)) {
+        seen.add(h.id);
+        const full = titleMap.get(h.id);
+        items.push({
+          ...(full || {}),
+          id: h.id,
+          tmdbId: h.id,
+          type: h.type,
+          title: h.title,
+          poster: full?.poster || h.poster,
+          backdrop: full?.backdrop || h.backdrop,
+          thumbnail: full?.thumbnail || h.backdrop,
+          _season: h.season,
+          _episode: h.episode,
+          _playbackPos: getPlaybackPosition({
+            mediaId: h.id,
+            type: h.type,
+            season: h.season || 1,
+            episode: h.episode || 1,
+          }),
+        });
+      }
+      if (items.length >= 20) break;
+    }
+    return items;
+  }, [watchHistory, allTitles]);
 
-  const handleContinueSeeAll = () => {
+  const handleContinueSeeAll = useCallback(() => {
     setMyListTab?.('continue');
     setCurrentView('mylist');
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  }, [setMyListTab, setCurrentView]);
 
   return (
     <motion.div

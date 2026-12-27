@@ -1,12 +1,11 @@
 import React, { useContext, useRef, useState, useEffect, memo, useCallback } from 'react';
-import { motion } from 'framer-motion';
 import { Play, Plus, Check, ThumbsUp, ChevronDown, ChevronLeft, ChevronRight, Film, Tv } from 'lucide-react';
 import { AppContext } from '../App.jsx';
 
 const TitleCard = memo(function TitleCard({ item, landscape, rank }) {
-  const { setSelectedTitle, playTitle, toggleMyList, myList, reactions, toggleReaction } = useContext(AppContext);
+  const { setSelectedTitle, playTitle, toggleMyList, myList, myListSet, reactions, toggleReaction } = useContext(AppContext);
   const id = item.tmdbId || item.id;
-  const inList = myList.includes(id);
+  const inList = myListSet ? myListSet.has(id) : myList.includes(id);
   const liked = reactions?.[id] === 'like';
   const [imgError, setImgError] = useState(false);
 
@@ -193,14 +192,7 @@ const ContentRow = memo(function ContentRow({
   };
 
   return (
-    <motion.section
-      className="content-row"
-      aria-label={title}
-      initial={{ opacity: 0, y: 24 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, margin: '-40px' }}
-      transition={{ duration: 0.4 }}
-    >
+    <section className="content-row" aria-label={title}>
       <div className="row-header">
         <h2 className="row-title">{icon} {title}</h2>
         {!hideSeeAll && (
@@ -238,7 +230,7 @@ const ContentRow = memo(function ContentRow({
           </button>
         )}
       </div>
-    </motion.section>
+    </section>
   );
 });
 

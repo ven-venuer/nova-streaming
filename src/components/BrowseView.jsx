@@ -1,4 +1,4 @@
-import React, { useContext, useState, useEffect, useRef, useCallback } from 'react';
+import React, { useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { Film, RotateCcw } from 'lucide-react';
 import { AppContext } from '../App.jsx';
@@ -104,7 +104,7 @@ export default function BrowseView({ type }) {
     return () => observer.disconnect();
   }, [page, hasMore, loading, items.length, fetchData]);
 
-  const heroItem = items.find(i => i.backdrop) || items[0];
+  const heroItem = useMemo(() => items.find(i => i.backdrop) || items[0], [items]);
   const label = TYPE_LABELS[type] || 'Media';
   const isFiltered = genreId !== '' || sort !== 'popularity';
 

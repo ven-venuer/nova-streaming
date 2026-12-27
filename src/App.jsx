@@ -358,7 +358,7 @@ export default function App() {
   }, []);
 
   // ── Auth handlers ──
-  function handleLogin(account, serverData) {
+  const handleLogin = useCallback((account, serverData) => {
     syncReadyRef.current = false;
     clearTimeout(syncTimer);
     const json = JSON.stringify(account);
@@ -384,9 +384,9 @@ export default function App() {
 
     setCurrentUser(account);
     setCurrentView('home');
-  }
+  }, []);
 
-  function handleSignOut() {
+  const handleSignOut = useCallback(() => {
     clearTimeout(syncTimer);
     try { localStorage.removeItem('nova-current-user'); } catch {}
     try { sessionStorage.removeItem('nova-current-user'); } catch {}
@@ -395,7 +395,7 @@ export default function App() {
     setSelectedTitle(null);
     setSearchOpen(false);
     setCurrentView('home');
-  }
+  }, []);
 
   // ── Dynamic tab title ──
   useEffect(() => {
@@ -703,6 +703,9 @@ export default function App() {
       .filter(Boolean);
   }, [myList, allTitles, myListMeta, watchHistory]);
 
+  // O(1) lookup set for card isInList checks
+  const myListSet = useMemo(() => new Set(myList), [myList]);
+
   const ctx = useMemo(() => ({
     currentView, setCurrentView,
     selectedTitle, setSelectedTitle,
@@ -712,7 +715,7 @@ export default function App() {
     playTitle,
     searchOpen, setSearchOpen,
     myListTab, setMyListTab,
-    myList, myListItems, toggleMyList,
+    myList, myListSet, myListItems, toggleMyList,
     watchHistory, addToHistory, removeFromHistory, clearHistory,
     reactions, toggleReaction,
     catalog, allTitles, loading,
@@ -723,11 +726,11 @@ export default function App() {
     applyAccentColor,
   }), [
     currentView, selectedTitle, playerTitle, playerSeason, playerEpisode,
-    playTitle, searchOpen, myListTab, myList, myListItems, toggleMyList,
+    playTitle, searchOpen, myListTab, myList, myListSet, myListItems, toggleMyList,
     watchHistory, addToHistory, removeFromHistory, clearHistory,
     reactions, toggleReaction,
     catalog, allTitles, loading,
-    currentUser, userSettings, userProfile,
+    currentUser, handleLogin, handleSignOut, userSettings, userProfile,
   ]);
 
   const isAuthView = currentView === 'login' || currentView === 'auth';

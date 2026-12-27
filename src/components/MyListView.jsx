@@ -1,4 +1,4 @@
-import React, { useContext, useState } from 'react';
+import React, { useContext, useState, useMemo, useCallback, memo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Film, Clock, History, Play, Info, X, Trash2, Tv } from 'lucide-react';
 import { AppContext } from '../App.jsx';
@@ -30,15 +30,15 @@ function formatRemaining(pos) {
   return null;
 }
 
-function HistoryCard({ entry, onResume, onDetails, onRemove }) {
+const HistoryCard = memo(function HistoryCard({ entry, onResume, onDetails, onRemove, removeExact }) {
   const [imgError, setImgError] = useState(false);
   const src = entry.poster || entry.backdrop;
-  const pos = getPlaybackPosition({
+  const pos = useMemo(() => getPlaybackPosition({
     mediaId: entry.id,
     type: entry.type,
     season: entry.season || 1,
     episode: entry.episode || 1,
-  });
+  }), [entry.id, entry.type, entry.season, entry.episode, entry.watchedAt]);
   const progressPct = pos?.progress ? Math.min(100, Math.max(2, pos.progress)) : 0;
   const remaining = formatRemaining(pos);
 
@@ -46,21 +46,17 @@ function HistoryCard({ entry, onResume, onDetails, onRemove }) {
     if (e.target !== e.currentTarget) return;
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      onResume();
+      onResume(entry);
     }
   };
 
   return (
-    <motion.div
-      layout
-      className="history-card"
+    <div
+      className="history-card card-animate"
       role="button"
       tabIndex={0}
       aria-label={`Resume ${entry.title}${entry.type === 'tv' && entry.season ? ` Season ${entry.season} Episode ${entry.episode}` : ''}`}
-      initial={{ opacity: 0, y: 14 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.92 }}
-      onClick={onResume}
+      onClick={() => onResume(entry)}
       onKeyDown={handleKeyDown}
     >
       <div style={{ position: 'relative' }}>
@@ -70,6 +66,7 @@ function HistoryCard({ entry, onResume, onDetails, onRemove }) {
             alt={entry.title}
             style={{ width: '100%', aspectRatio: '2/3', objectFit: 'cover', display: 'block' }}
             loading="lazy"
+            decoding="async"
             onError={() => setImgError(true)}
           />
         ) : (
@@ -100,7 +97,11 @@ function HistoryCard({ entry, onResume, onDetails, onRemove }) {
           type="button"
           className="history-remove-btn"
           aria-label={`Remove ${entry.title} from history`}
-          onClick={e => { e.stopPropagation(); onRemove(); }}
+          onClick={e => {
+            e.stopPropagation();
+            if (removeExact) onRemove(entry.id, entry.season, entry.episode);
+            else onRemove(entry.id);
+          }}
         >
           <X size={14} />
         </button>
@@ -130,14 +131,14 @@ function HistoryCard({ entry, onResume, onDetails, onRemove }) {
           className="cw-action-btn"
           aria-label={`More info about ${entry.title}`}
           title="Details"
-          onClick={e => { e.stopPropagation(); onDetails(); }}
+          onClick={e => { e.stopPropagation(); onDetails(entry); }}
         >
           <Info size={14} />
         </button>
       </div>
-    </motion.div>
+    </div>
   );
-}
+});
 
 const TABS = [
   { key: 'mylist', label: 'My List', icon: Film },
@@ -161,18 +162,30 @@ export default function MyListView() {
 
   const listItems = myListItems || [];
 
-  // Continue watching: dedupe by ID (most recent entry per title)
-  const continueItems = [];
-  const seenIds = new Set();
-  for (const h of (watchHistory || [])) {
-    if (!seenIds.has(h.id)) {
-      seenIds.add(h.id);
-      continueItems.push(h);
+  // O(1) catalog title lookup map
+  const titleMap = useMemo(() => {
+    const map = new Map();
+    for (const t of allTitles) {
+      map.set(t.tmdbId || t.id, t);
     }
-  }
+    return map;
+  }, [allTitles]);
 
-  const resolveTitle = (entry) => (
-    allTitles.find(t => (t.tmdbId || t.id) === entry.id) || {
+  // Continue watching: dedupe by ID (most recent entry per title)
+  const continueItems = useMemo(() => {
+    const items = [];
+    const seenIds = new Set();
+    for (const h of (watchHistory || [])) {
+      if (!seenIds.has(h.id)) {
+        seenIds.add(h.id);
+        items.push(h);
+      }
+    }
+    return items;
+  }, [watchHistory]);
+
+  const resolveTitle = useCallback((entry) => (
+    titleMap.get(entry.id) || {
       id: entry.id,
       tmdbId: entry.id,
       type: entry.type,
@@ -180,15 +193,15 @@ export default function MyListView() {
       poster: entry.poster,
       backdrop: entry.backdrop,
     }
-  );
+  ), [titleMap]);
 
-  const handleResume = (entry) => {
+  const handleResume = useCallback((entry) => {
     playTitle(resolveTitle(entry), entry.season || 1, entry.episode || 1);
-  };
+  }, [playTitle, resolveTitle]);
 
-  const handleDetails = (entry) => {
+  const handleDetails = useCallback((entry) => {
     setSelectedTitle(resolveTitle(entry));
-  };
+  }, [setSelectedTitle, resolveTitle]);
 
   const handleClearAll = () => {
     if (window.confirm('Clear your entire watch history?')) {
@@ -307,17 +320,15 @@ export default function MyListView() {
               </div>
             ) : (
               <div className="browse-grid">
-                <AnimatePresence>
-                  {continueItems.map(entry => (
-                    <HistoryCard
-                      key={`${entry.id}-${entry.season}-${entry.episode}`}
-                      entry={entry}
-                      onResume={() => handleResume(entry)}
-                      onDetails={() => handleDetails(entry)}
-                      onRemove={() => removeFromHistory(entry.id)}
-                    />
-                  ))}
-                </AnimatePresence>
+                {continueItems.map(entry => (
+                  <HistoryCard
+                    key={`${entry.id}-${entry.season}-${entry.episode}`}
+                    entry={entry}
+                    onResume={handleResume}
+                    onDetails={handleDetails}
+                    onRemove={removeFromHistory}
+                  />
+                ))}
               </div>
             )}
           </motion.div>
@@ -353,17 +364,16 @@ export default function MyListView() {
                   </button>
                 </div>
                 <div className="browse-grid">
-                  <AnimatePresence>
-                    {watchHistory.map(entry => (
-                      <HistoryCard
-                        key={`${entry.id}-${entry.season}-${entry.episode}-${entry.watchedAt}`}
-                        entry={entry}
-                        onResume={() => handleResume(entry)}
-                        onDetails={() => handleDetails(entry)}
-                        onRemove={() => removeFromHistory(entry.id, entry.season, entry.episode)}
-                      />
-                    ))}
-                  </AnimatePresence>
+                  {watchHistory.map(entry => (
+                    <HistoryCard
+                      key={`${entry.id}-${entry.season}-${entry.episode}-${entry.watchedAt}`}
+                      entry={entry}
+                      onResume={handleResume}
+                      onDetails={handleDetails}
+                      onRemove={removeFromHistory}
+                      removeExact
+                    />
+                  ))}
                 </div>
               </>
             )}
