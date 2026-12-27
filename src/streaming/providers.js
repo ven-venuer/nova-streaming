@@ -106,7 +106,7 @@ export const STREAM_PROVIDERS = [
       resumeTime: true,
       subtitles: false,
       autoNext: false,
-      postMessageEvents: false,
+      postMessageEvents: true,
     },
   },
   {
@@ -443,6 +443,77 @@ export function parseProviderMessage(event, activeProvider, media) {
   }
 
   if (!data || typeof data !== 'object') return null;
+
+  // Handle MEDIA_DATA payloads (e.g., Vidnest / compatible embeds storing keyed progress maps)
+  if (data.type === 'MEDIA_DATA' && data.data && typeof data.data === 'object') {
+    const mediaMap = data.data;
+    const targetId = media?.mediaId !== undefined && media?.mediaId !== null
+      ? String(media.mediaId).trim()
+      : null;
+
+    let entry = null;
+    if (targetId && mediaMap[targetId] && typeof mediaMap[targetId] === 'object') {
+      entry = mediaMap[targetId];
+    } else if (
+      mediaMap.id !== undefined &&
+      mediaMap.id !== null &&
+      (!targetId || String(mediaMap.id).trim() === targetId)
+    ) {
+      entry = mediaMap;
+    }
+
+    if (!entry) return null;
+
+    const sRaw = Number(entry.last_season_watched ?? entry.season);
+    const eRaw = Number(entry.last_episode_watched ?? entry.episode);
+    const season = Number.isInteger(sRaw) && sRaw >= 1 && sRaw <= 500 ? sRaw : null;
+    const episode = Number.isInteger(eRaw) && eRaw >= 1 && eRaw <= 5000 ? eRaw : null;
+
+    // Prefer per-episode show_progress for TV when available
+    let progressObj = entry.progress && typeof entry.progress === 'object' ? entry.progress : null;
+    if (media?.type === 'tv' && entry.show_progress && typeof entry.show_progress === 'object') {
+      const lookupSeason = media.season || season;
+      const lookupEpisode = media.episode || episode;
+      if (lookupSeason && lookupEpisode) {
+        const epKey = `s${lookupSeason}e${lookupEpisode}`;
+        const epEntry = entry.show_progress[epKey];
+        if (epEntry?.progress && typeof epEntry.progress === 'object') {
+          progressObj = epEntry.progress;
+        }
+      }
+    }
+
+    const rawWatched = progressObj?.watched;
+    const currentTime =
+      typeof rawWatched === 'number' && Number.isFinite(rawWatched) && rawWatched >= 0 && rawWatched < 86400
+        ? rawWatched
+        : null;
+
+    const rawDuration = progressObj?.duration;
+    const duration =
+      typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0 && rawDuration < 86400
+        ? rawDuration
+        : null;
+
+    const progress =
+      currentTime !== null && duration !== null && duration > 0
+        ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
+        : null;
+
+    if (currentTime === null && season === null && episode === null) {
+      return null;
+    }
+
+    return {
+      event: 'media_data',
+      currentTime,
+      duration,
+      progress,
+      season,
+      episode,
+      rawMediaData: mediaMap,
+    };
+  }
 
   const payload = data.type === 'PLAYER_EVENT' && data.data && typeof data.data === 'object'
     ? data.data

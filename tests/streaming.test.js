@@ -377,45 +377,108 @@ describe('Playback state preservation across source switches and episodes', () =
 
 // ── 5. Episode Transitions & Embed PostMessage Parsing ──
 describe('Embed postMessage parsing and episode continuity', () => {
-  const mockEventProvider = {
-    id: 'mock_embed',
-    mode: 'embed',
-    origins: ['https://player.example.com'],
-    capabilities: { postMessageEvents: true },
-  };
+  const vidnest = STREAM_PROVIDERS.find((p) => p.id === 'vidnest');
 
-  it('parses valid PLAYER_EVENT progress and ended events from allowed origin', () => {
+  it('parses Vidnest PLAYER_EVENT messages (play, pause, seeked, timeupdate, ended) from https://vidnest.fun', () => {
     const progressEvt = {
-      origin: 'https://player.example.com',
-      data: JSON.stringify({
+      origin: 'https://vidnest.fun',
+      data: {
         type: 'PLAYER_EVENT',
         data: {
           event: 'timeupdate',
           currentTime: 142.5,
           duration: 3600,
-          progress: 3.9,
-          id: '1399',
-          season: 1,
-          episode: 2,
         },
-      }),
+      },
     };
 
-    const parsed = parseProviderMessage(progressEvt, mockEventProvider, { mediaId: '1399', type: 'tv' });
+    const parsed = parseProviderMessage(progressEvt, vidnest, { mediaId: '76479', type: 'tv', season: 1, episode: 1 });
     assert.equal(parsed.event, 'timeupdate');
     assert.equal(parsed.currentTime, 142.5);
     assert.equal(parsed.duration, 3600);
-    assert.equal(parsed.season, 1);
-    assert.equal(parsed.episode, 2);
+
+    const endedEvt = {
+      origin: 'https://vidnest.fun',
+      data: {
+        type: 'PLAYER_EVENT',
+        data: { event: 'ended', currentTime: 3600, duration: 3600 },
+      },
+    };
+    const endedParsed = parseProviderMessage(endedEvt, vidnest, { mediaId: '76479', type: 'tv', season: 1, episode: 1 });
+    assert.equal(endedParsed.event, 'ended');
+  });
+
+  it('parses Vidnest MEDIA_DATA progress payloads including show_progress per episode', () => {
+    const mediaDataEvt = {
+      origin: 'https://vidnest.fun',
+      data: {
+        type: 'MEDIA_DATA',
+        data: {
+          '76479': {
+            id: 76479,
+            type: 'tv',
+            title: 'The Boys',
+            progress: { watched: 31.435372, duration: 3609.867 },
+            last_season_watched: '1',
+            last_episode_watched: '1',
+            show_progress: {
+              s1e1: {
+                season: '1',
+                episode: '1',
+                progress: { watched: 31.435372, duration: 3609.867 },
+              },
+              s1e2: {
+                season: '1',
+                episode: '2',
+                progress: { watched: 412.5, duration: 3500 },
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const parsedEp1 = parseProviderMessage(mediaDataEvt, vidnest, {
+      mediaId: '76479',
+      type: 'tv',
+      season: 1,
+      episode: 1,
+    });
+    assert.equal(parsedEp1.event, 'media_data');
+    assert.equal(parsedEp1.currentTime, 31.435372);
+    assert.equal(parsedEp1.duration, 3609.867);
+    assert.equal(parsedEp1.season, 1);
+    assert.equal(parsedEp1.episode, 1);
+    assert.ok(parsedEp1.rawMediaData['76479']);
+
+    const parsedEp2 = parseProviderMessage(mediaDataEvt, vidnest, {
+      mediaId: '76479',
+      type: 'tv',
+      season: 1,
+      episode: 2,
+    });
+    assert.equal(parsedEp2.currentTime, 412.5);
+    assert.equal(parsedEp2.duration, 3500);
+
+    // Mismatched media ID is ignored
+    assert.equal(
+      parseProviderMessage(mediaDataEvt, vidnest, { mediaId: '99999', type: 'tv', season: 1, episode: 1 }),
+      null
+    );
   });
 
   it('ignores postMessage events for providers that do not declare postMessageEvents support', () => {
-    const vidnest = STREAM_PROVIDERS.find((p) => p.id === 'vidnest');
+    const noEventsProvider = {
+      id: 'no_events',
+      mode: 'embed',
+      origins: ['https://example.com'],
+      capabilities: { postMessageEvents: false },
+    };
     const evt = {
-      origin: 'https://vidnest.fun',
+      origin: 'https://example.com',
       data: JSON.stringify({ event: 'timeupdate', currentTime: 50, id: '94997' }),
     };
-    assert.equal(parseProviderMessage(evt, vidnest, { mediaId: '94997', type: 'tv' }), null);
+    assert.equal(parseProviderMessage(evt, noEventsProvider, { mediaId: '94997', type: 'tv' }), null);
   });
 
   it('rejects spoofed origins and mismatched media IDs', () => {
@@ -423,19 +486,19 @@ describe('Embed postMessage parsing and episode continuity', () => {
       origin: 'https://attacker.example.com',
       data: JSON.stringify({
         type: 'PLAYER_EVENT',
-        data: { event: 'ended', id: '1399', season: 1, episode: 3 },
+        data: { event: 'ended', id: '76479', season: 1, episode: 3 },
       }),
     };
-    assert.equal(parseProviderMessage(spoofed, mockEventProvider, { mediaId: '1399', type: 'tv' }), null);
+    assert.equal(parseProviderMessage(spoofed, vidnest, { mediaId: '76479', type: 'tv' }), null);
 
     const wrongId = {
-      origin: 'https://player.example.com',
+      origin: 'https://vidnest.fun',
       data: JSON.stringify({
         type: 'PLAYER_EVENT',
         data: { event: 'ended', id: '999999', season: 1, episode: 3 },
       }),
     };
-    assert.equal(parseProviderMessage(wrongId, mockEventProvider, { mediaId: '1399', type: 'tv' }), null);
+    assert.equal(parseProviderMessage(wrongId, vidnest, { mediaId: '76479', type: 'tv' }), null);
   });
 });
 

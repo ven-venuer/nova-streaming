@@ -958,11 +958,27 @@ export default function VideoPlayer() {
       const parsed = parseProviderMessage(event, currentProvider, {
         mediaId,
         type: isTv ? 'tv' : 'movie',
+        season: isTv ? currentSeason : null,
+        episode: isTv ? currentEpisode : null,
       });
       if (!parsed) return;
 
+      if (parsed.event === 'media_data' && parsed.rawMediaData && currentProvider.id === 'vidnest') {
+        try {
+          localStorage.setItem('vidNestProgress', JSON.stringify(parsed.rawMediaData));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+
       if (parsed.currentTime !== null) {
-        handleTimeUpdate(parsed.currentTime, parsed.duration || 0);
+        if (parsed.event === 'pause' || parsed.event === 'seeked') {
+          liveTimeRef.current = { currentTime: parsed.currentTime, duration: parsed.duration || 0 };
+          lastSavedAtRef.current = Date.now();
+          persistCurrentPosition(parsed.currentTime, parsed.duration || 0);
+        } else {
+          handleTimeUpdate(parsed.currentTime, parsed.duration || 0);
+        }
       }
 
       if (parsed.event === 'ended') {
@@ -1004,6 +1020,7 @@ export default function VideoPlayer() {
     setPlayerSeason,
     setPlayerEpisode,
     handleTimeUpdate,
+    persistCurrentPosition,
     handlePlaybackEnded,
   ]);
 
