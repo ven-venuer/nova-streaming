@@ -390,12 +390,14 @@ export default async function handler(req, res) {
       resolveManifest(null);
     }, timeoutMs);
 
+    let gotoError = null;
     try {
       await page.goto(targetUrl, {
         waitUntil: 'domcontentloaded',
         timeout: Math.min(timeoutMs, 25000),
       });
-    } catch {
+    } catch (err) {
+      gotoError = err instanceof Error ? err.message : String(err);
       // Page may still have issued manifest requests even if navigation timed out
     }
 
@@ -422,8 +424,14 @@ export default async function handler(req, res) {
     if (!result) {
       let pageTitle = '';
       let videoCount = 0;
+      let bodyText = '';
+      let frameUrls = [];
       try {
         pageTitle = await page.title();
+        frameUrls = page.frames().map((frame) => frame.url()).slice(0, 12);
+        bodyText = await page
+          .evaluate(() => (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 500))
+          .catch(() => '');
         for (const frame of page.frames()) {
           videoCount += await frame.locator('video').count().catch(() => 0);
         }
@@ -440,6 +448,9 @@ export default async function handler(req, res) {
           videoCount,
           clicked,
           requestCount,
+          gotoError,
+          frameUrls,
+          bodyText,
         },
       });
     }
