@@ -2,6 +2,7 @@ import React, { useState, useContext } from 'react';
 import { motion } from 'framer-motion';
 import { Eye, EyeOff, ArrowLeft, Mail, CheckCircle } from 'lucide-react';
 import { AppContext } from '../App.jsx';
+import { getAllPlaybackPositions, getPlayerPreferences } from '../streaming/playbackState.js';
 
 const API_BASE = '/api';
 
@@ -27,12 +28,13 @@ export default function AuthView({ onLogin }) {
     try {
       const res = await fetch(`${API_BASE}/auth/login`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username.trim(), password: password.trim() }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      onLogin(data.account, data.data);
+      onLogin(data.account, data.data, data.token || null);
     } catch (err) {
       setError(err.message || 'Login failed. Check your connection.');
     } finally {
@@ -50,18 +52,32 @@ export default function AuthView({ onLogin }) {
 
     setLoading(true);
     try {
+      // Carry over guest favorites, watch history, playback progress, and preferences into the new account
+      const guestData = ctx && !ctx.currentUser ? {
+        myList: ctx.myList || [],
+        myListMeta: ctx.myListMeta || {},
+        watchHistory: ctx.watchHistory || [],
+        playbackPositions: getAllPlaybackPositions(null, null),
+        playerPrefs: getPlayerPreferences(null, null),
+        reactions: ctx.reactions || {},
+        recentSearches: ctx.recentSearches || [],
+        settings: ctx.userSettings || null,
+      } : undefined;
+
       const res = await fetch(`${API_BASE}/auth/register`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: username.trim(),
           email: email.trim(),
           password: password.trim(),
+          guestData,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      onLogin(data.account, { myList: [], watchHistory: [] });
+      onLogin(data.account, data.data || { myList: [], watchHistory: [] }, data.token || null);
     } catch (err) {
       setError(err.message || 'Registration failed. Check your connection.');
     } finally {

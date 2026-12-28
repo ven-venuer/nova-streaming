@@ -447,7 +447,7 @@ export default function AccountView() {
             onClick={() => {
               if (window.confirm('Are you sure? This will permanently delete your account data on this device.')) {
                 const username = currentUser.username;
-                ['mylist', 'mylist-meta', 'history', 'settings', 'profile', 'reactions'].forEach(k => {
+                ['mylist', 'mylist-meta', 'history', 'settings', 'profile', 'reactions', 'recent-searches', 'playback-positions-v1', 'player-prefs-v1'].forEach(k => {
                   try { localStorage.removeItem(`nova-${username}-${k}`); } catch {}
                 });
                 try {

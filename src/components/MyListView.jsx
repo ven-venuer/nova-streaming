@@ -30,7 +30,7 @@ function formatRemaining(pos) {
   return null;
 }
 
-const HistoryCard = memo(function HistoryCard({ entry, onResume, onDetails, onRemove, removeExact }) {
+const HistoryCard = memo(function HistoryCard({ entry, onResume, onDetails, onRemove, removeExact, playbackSyncVersion = 0 }) {
   const [imgError, setImgError] = useState(false);
   const src = entry.poster || entry.backdrop;
   const pos = useMemo(() => getPlaybackPosition({
@@ -38,7 +38,7 @@ const HistoryCard = memo(function HistoryCard({ entry, onResume, onDetails, onRe
     type: entry.type,
     season: entry.season || 1,
     episode: entry.episode || 1,
-  }), [entry.id, entry.type, entry.season, entry.episode, entry.watchedAt]);
+  }), [entry.id, entry.type, entry.season, entry.episode, entry.watchedAt, playbackSyncVersion]);
   const progressPct = pos?.progress ? Math.min(100, Math.max(2, pos.progress)) : 0;
   const remaining = formatRemaining(pos);
 
@@ -150,7 +150,7 @@ export default function MyListView() {
   const {
     allTitles, myListItems, setCurrentView, setSelectedTitle,
     watchHistory, removeFromHistory, clearHistory, playTitle,
-    myListTab, setMyListTab,
+    myListTab, setMyListTab, playbackSyncVersion,
   } = useContext(AppContext);
   const [localTab, setLocalTab] = useState('mylist');
 
@@ -327,6 +327,7 @@ export default function MyListView() {
                     onResume={handleResume}
                     onDetails={handleDetails}
                     onRemove={removeFromHistory}
+                    playbackSyncVersion={playbackSyncVersion}
                   />
                 ))}
               </div>
@@ -372,6 +373,7 @@ export default function MyListView() {
                       onDetails={handleDetails}
                       onRemove={removeFromHistory}
                       removeExact
+                      playbackSyncVersion={playbackSyncVersion}
                     />
                   ))}
                 </div>

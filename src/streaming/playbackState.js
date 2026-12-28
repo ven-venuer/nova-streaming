@@ -1,12 +1,58 @@
 /**
  * Playback state preservation (per-title/episode resume position and player preferences).
+ * Supports per-account storage scoping, timestamp-based cross-device merging,
+ * and live change subscriptions for cloud sync.
  */
 
-const POSITIONS_KEY = 'nova-playback-positions-v1';
-const PREFS_KEY = 'nova-player-prefs-v1';
+const GUEST_POSITIONS_KEY = 'nova-playback-positions-v1';
+const GUEST_PREFS_KEY = 'nova-player-prefs-v1';
 const MAX_STORED_POSITIONS = 200;
 const MIN_RESUME_SECONDS = 5;
 const COMPLETE_THRESHOLD = 0.95;
+
+let activePlaybackOwner = null;
+const changeListeners = new Set();
+
+function normalizeOwner(username) {
+  if (typeof username !== 'string') return null;
+  const trimmed = username.trim();
+  return trimmed ? trimmed : null;
+}
+
+export function getPlaybackOwner() {
+  return activePlaybackOwner;
+}
+
+export function setPlaybackOwner(username) {
+  activePlaybackOwner = normalizeOwner(username);
+  return activePlaybackOwner;
+}
+
+function getPositionsKey(owner = activePlaybackOwner) {
+  return owner ? `nova-${owner}-playback-positions-v1` : GUEST_POSITIONS_KEY;
+}
+
+function getPrefsKey(owner = activePlaybackOwner) {
+  return owner ? `nova-${owner}-player-prefs-v1` : GUEST_PREFS_KEY;
+}
+
+export function subscribePlaybackState(listener) {
+  if (typeof listener !== 'function') return () => {};
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
+  };
+}
+
+function emitPlaybackChange(event) {
+  for (const listener of changeListeners) {
+    try {
+      listener(event);
+    } catch {
+      // Isolate listener errors
+    }
+  }
+}
 
 function getStorage(customStorage) {
   if (customStorage) return customStorage;
@@ -37,6 +83,43 @@ function writeJson(storage, key, value) {
   }
 }
 
+function sanitizePositionEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const currentTime = Number(entry.currentTime);
+  if (!Number.isFinite(currentTime) || currentTime < MIN_RESUME_SECONDS || currentTime >= 86400) {
+    return null;
+  }
+  const rawDuration = Number(entry.duration);
+  const duration = Number.isFinite(rawDuration) && rawDuration > 0 && rawDuration < 86400
+    ? Math.floor(rawDuration)
+    : 0;
+  const rawProgress = Number(entry.progress);
+  const computedProgress = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const progress = Number.isFinite(rawProgress) && rawProgress >= 0 && rawProgress <= 100
+    ? +rawProgress.toFixed(1)
+    : +computedProgress.toFixed(1);
+  const rawUpdated = Number(entry.updatedAt);
+  const updatedAt = Number.isFinite(rawUpdated) && rawUpdated > 0 ? Math.floor(rawUpdated) : Date.now();
+  return {
+    currentTime: Math.floor(currentTime),
+    duration,
+    progress,
+    providerId: typeof entry.providerId === 'string' && entry.providerId.trim() ? entry.providerId.trim().slice(0, 32) : null,
+    updatedAt,
+  };
+}
+
+function trimPositionsMap(positions) {
+  const keys = Object.keys(positions);
+  if (keys.length <= MAX_STORED_POSITIONS) return positions;
+  const sorted = keys.sort((a, b) => (positions[a]?.updatedAt || 0) - (positions[b]?.updatedAt || 0));
+  const excess = sorted.length - MAX_STORED_POSITIONS;
+  for (let i = 0; i < excess; i += 1) {
+    delete positions[sorted[i]];
+  }
+  return positions;
+}
+
 /**
  * Generates a stable storage key for a movie or specific TV episode.
  */
@@ -51,6 +134,56 @@ export function getMediaResumeKey(mediaId, type = 'movie', season = null, episod
   return `movie:${id}`;
 }
 
+export function getAllPlaybackPositions(storage = null, owner = activePlaybackOwner) {
+  const store = getStorage(storage);
+  const raw = readJson(store, getPositionsKey(owner), {});
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [key, val] of Object.entries(raw)) {
+    if (!/^(movie|tv):[a-zA-Z0-9_-]{1,32}(:s\d{1,4}:e\d{1,5})?$/.test(key)) continue;
+    const clean = sanitizePositionEntry(val);
+    if (clean) out[key] = clean;
+  }
+  return out;
+}
+
+export function mergePlaybackPositions(localMap = {}, remoteMap = {}, clearedKeys = null) {
+  const merged = {};
+  const clearedSet = clearedKeys instanceof Set
+    ? clearedKeys
+    : Array.isArray(clearedKeys)
+      ? new Set(clearedKeys)
+      : null;
+
+  const ingest = (source) => {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return;
+    for (const [key, val] of Object.entries(source)) {
+      if (!/^(movie|tv):[a-zA-Z0-9_-]{1,32}(:s\d{1,4}:e\d{1,5})?$/.test(key)) continue;
+      if (clearedSet && clearedSet.has(key)) continue;
+      const clean = sanitizePositionEntry(val);
+      if (!clean) continue;
+      const existing = merged[key];
+      if (!existing || clean.updatedAt >= existing.updatedAt) {
+        merged[key] = clean;
+      }
+    }
+  };
+
+  ingest(remoteMap);
+  ingest(localMap);
+  return trimPositionsMap(merged);
+}
+
+export function replacePlaybackPositions(positions, storage = null, { owner = activePlaybackOwner, silent = false } = {}) {
+  const store = getStorage(storage);
+  const sanitized = mergePlaybackPositions(positions, {});
+  writeJson(store, getPositionsKey(owner), sanitized);
+  if (!silent) {
+    emitPlaybackChange({ kind: 'positions_replaced', positions: sanitized, owner });
+  }
+  return sanitized;
+}
+
 export function savePlaybackPosition(
   { mediaId, type = 'movie', season = null, episode = null, currentTime, duration = 0, providerId = null },
   storage = null
@@ -60,7 +193,8 @@ export function savePlaybackPosition(
   if (!Number.isFinite(currentTime) || currentTime < 0) return null;
 
   const store = getStorage(storage);
-  const positions = readJson(store, POSITIONS_KEY, {});
+  const posKey = getPositionsKey();
+  const positions = readJson(store, posKey, {});
 
   const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
   const progress = safeDuration > 0 ? Math.min(1, currentTime / safeDuration) : 0;
@@ -68,11 +202,12 @@ export function savePlaybackPosition(
   // If practically finished, remove resume marker so replay starts cleanly from 0
   if (safeDuration > 0 && progress >= COMPLETE_THRESHOLD) {
     delete positions[key];
-    writeJson(store, POSITIONS_KEY, positions);
+    writeJson(store, posKey, positions);
+    emitPlaybackChange({ kind: 'position_cleared', key, positions, owner: activePlaybackOwner });
     return null;
   }
 
-  // Don't persist trivial <5s positions unless updating an existing entry
+  // Don't persist trivial <5s positions
   if (currentTime < MIN_RESUME_SECONDS) {
     return null;
   }
@@ -86,17 +221,10 @@ export function savePlaybackPosition(
   };
 
   positions[key] = entry;
+  trimPositionsMap(positions);
 
-  // Evict oldest entries beyond cap
-  const keys = Object.keys(positions);
-  if (keys.length > MAX_STORED_POSITIONS) {
-    keys
-      .sort((a, b) => (positions[a]?.updatedAt || 0) - (positions[b]?.updatedAt || 0))
-      .slice(0, keys.length - MAX_STORED_POSITIONS)
-      .forEach((k) => delete positions[k]);
-  }
-
-  writeJson(store, POSITIONS_KEY, positions);
+  writeJson(store, posKey, positions);
+  emitPlaybackChange({ kind: 'position_saved', key, entry, positions, owner: activePlaybackOwner });
   return entry;
 }
 
@@ -107,7 +235,7 @@ export function getPlaybackPosition(
   const key = getMediaResumeKey(mediaId, type, season, episode);
   if (!key) return null;
   const store = getStorage(storage);
-  const positions = readJson(store, POSITIONS_KEY, {});
+  const positions = readJson(store, getPositionsKey(), {});
   const entry = positions[key];
   if (!entry || !Number.isFinite(entry.currentTime) || entry.currentTime < MIN_RESUME_SECONDS) {
     return null;
@@ -122,10 +250,12 @@ export function clearPlaybackPosition(
   const key = getMediaResumeKey(mediaId, type, season, episode);
   if (!key) return;
   const store = getStorage(storage);
-  const positions = readJson(store, POSITIONS_KEY, {});
+  const posKey = getPositionsKey();
+  const positions = readJson(store, posKey, {});
   if (key in positions) {
     delete positions[key];
-    writeJson(store, POSITIONS_KEY, positions);
+    writeJson(store, posKey, positions);
+    emitPlaybackChange({ kind: 'position_cleared', key, positions, owner: activePlaybackOwner });
   }
 }
 
@@ -138,19 +268,19 @@ const DEFAULT_PREFS = {
   subtitleLang: 'en',
 };
 
-export function getPlayerPreferences(storage = null) {
+export function getPlayerPreferences(storage = null, owner = activePlaybackOwner) {
   const store = getStorage(storage);
-  const saved = readJson(store, PREFS_KEY, {});
+  const saved = readJson(store, getPrefsKey(owner), {});
   return {
     ...DEFAULT_PREFS,
     ...(saved && typeof saved === 'object' ? saved : {}),
   };
 }
 
-export function savePlayerPreferences(partial, storage = null) {
-  if (!partial || typeof partial !== 'object') return getPlayerPreferences(storage);
+export function savePlayerPreferences(partial, storage = null, { owner = activePlaybackOwner, silent = false } = {}) {
+  if (!partial || typeof partial !== 'object') return getPlayerPreferences(storage, owner);
   const store = getStorage(storage);
-  const current = getPlayerPreferences(store);
+  const current = getPlayerPreferences(store, owner);
   const next = { ...current };
 
   if ('preferredProvider' in partial) {
@@ -172,6 +302,9 @@ export function savePlayerPreferences(partial, storage = null) {
     next.subtitleLang = partial.subtitleLang.trim() || 'en';
   }
 
-  writeJson(store, PREFS_KEY, next);
+  writeJson(store, getPrefsKey(owner), next);
+  if (!silent) {
+    emitPlaybackChange({ kind: 'prefs_saved', prefs: next, owner });
+  }
   return next;
 }

@@ -19,23 +19,56 @@ import {
 } from './tmdb.js';
 import { parsePlaybackDeepLink } from './streaming/urlValidator.js';
 import { DEFAULT_EMBED_PROVIDER_ID } from './streaming/providers.js';
+import {
+  setPlaybackOwner,
+  getAllPlaybackPositions,
+  mergePlaybackPositions,
+  replacePlaybackPositions,
+  getPlayerPreferences,
+  savePlayerPreferences,
+  subscribePlaybackState,
+} from './streaming/playbackState.js';
 
 export const AppContext = React.createContext();
 
-// ── Cloud sync helper ──
+// ── Persistent Auth & Cloud Sync helpers ──
 const API_BASE = '/api';
-let syncTimer = null;
-function syncToCloud(username, myList, watchHistory, settings, profile) {
-  if (!username) return;
-  clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => {
-    fetch(`${API_BASE}/user/sync`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, myList, watchHistory, settings, profile }),
-    }).catch(() => {});
-  }, 500);
+const AUTH_USER_KEY = 'nova-current-user';
+const AUTH_TOKEN_KEY = 'nova-auth-token';
+
+function getStoredAuthToken() {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY) || null;
+  } catch {
+    return null;
+  }
 }
+
+function saveStoredAuth(account, token = null) {
+  if (account) {
+    const json = JSON.stringify(account);
+    try { localStorage.setItem(AUTH_USER_KEY, json); } catch {}
+    try { sessionStorage.setItem(AUTH_USER_KEY, json); } catch {}
+  }
+  if (token) {
+    try { localStorage.setItem(AUTH_TOKEN_KEY, token); } catch {}
+    try { sessionStorage.setItem(AUTH_TOKEN_KEY, token); } catch {}
+  }
+}
+
+function clearStoredAuth() {
+  try { localStorage.removeItem(AUTH_USER_KEY); } catch {}
+  try { sessionStorage.removeItem(AUTH_USER_KEY); } catch {}
+  try { localStorage.removeItem(AUTH_TOKEN_KEY); } catch {}
+  try { sessionStorage.removeItem(AUTH_TOKEN_KEY); } catch {}
+}
+
+function getAuthHeaders(extra = {}) {
+  const token = getStoredAuthToken();
+  return token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra };
+}
+
+let syncTimer = null;
 
 // ── Accent color map ──
 const ACCENT_COLORS = {
@@ -135,19 +168,26 @@ class ErrorBoundary extends React.Component {
 }
 
 export default function App() {
-  // ── Auth state ──
+  // ── Auth state (restored immediately from localStorage, verified & refreshed via HttpOnly cookie + token) ──
   const [currentUser, setCurrentUser] = useState(() => {
     try {
-      const saved = localStorage.getItem('nova-current-user')
-        || sessionStorage.getItem('nova-current-user');
+      const saved = localStorage.getItem(AUTH_USER_KEY)
+        || sessionStorage.getItem(AUTH_USER_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        try { localStorage.setItem('nova-current-user', saved); } catch {}
-        try { sessionStorage.setItem('nova-current-user', saved); } catch {}
-        return parsed;
+        if (parsed && typeof parsed.username === 'string' && parsed.username.trim()) {
+          setPlaybackOwner(parsed.username);
+          try { localStorage.setItem(AUTH_USER_KEY, saved); } catch {}
+          try { sessionStorage.setItem(AUTH_USER_KEY, saved); } catch {}
+          return parsed;
+        }
       }
+      setPlaybackOwner(null);
       return null;
-    } catch { return null; }
+    } catch {
+      setPlaybackOwner(null);
+      return null;
+    }
   });
 
   // ── App state ──
@@ -211,7 +251,11 @@ export default function App() {
   // ── User-scoped data ──
   const dataOwner = currentUser?.username || null;
   const syncReadyRef = useRef(false);
+  const dirtySyncRef = useRef(false);
+  const clearedPlaybackKeysRef = useRef(new Set());
+  const lastRemoteFetchAtRef = useRef(0);
   const [loadedOwner, setLoadedOwner] = useState(dataOwner);
+  const [playbackSyncVersion, setPlaybackSyncVersion] = useState(0);
 
   const [myList, setMyList] = useState(() => readJson(userKey(dataOwner, 'mylist'), []));
   const [myListMeta, setMyListMeta] = useState(() => readJson(userKey(dataOwner, 'mylist-meta'), {}));
@@ -219,13 +263,157 @@ export default function App() {
   const [userSettings, setUserSettings] = useState(() => readJson(userKey(dataOwner, 'settings'), null));
   const [userProfile, setUserProfile] = useState(() => readJson(userKey(dataOwner, 'profile'), null));
   const [reactions, setReactions] = useState(() => readJson(userKey(dataOwner, 'reactions'), {}));
+  const [recentSearches, setRecentSearches] = useState(() => {
+    const scoped = readJson(userKey(dataOwner, 'recent-searches'), null);
+    if (Array.isArray(scoped)) return scoped;
+    const legacy = readJson('nova-recent-searches', []);
+    return Array.isArray(legacy) ? legacy.slice(0, 6) : [];
+  });
+
+  // Keep latest state in a ref so flushCloudSync can run reliably from visibilitychange/pagehide
+  const latestSyncStateRef = useRef({});
+  latestSyncStateRef.current = {
+    dataOwner,
+    myList,
+    myListMeta,
+    watchHistory,
+    userSettings,
+    userProfile,
+    reactions,
+    recentSearches,
+  };
+
+  const flushCloudSync = useCallback(({ keepalive = false } = {}) => {
+    const s = latestSyncStateRef.current;
+    if (!s.dataOwner) return;
+    clearTimeout(syncTimer);
+    syncTimer = null;
+
+    const playbackPositions = getAllPlaybackPositions(null, s.dataOwner);
+    const playerPrefs = getPlayerPreferences(null, s.dataOwner);
+    const clearedPlaybackKeys = Array.from(clearedPlaybackKeysRef.current);
+
+    const payload = {
+      username: s.dataOwner,
+      myList: s.myList,
+      myListMeta: s.myListMeta,
+      watchHistory: s.watchHistory,
+      playbackPositions,
+      clearedPlaybackKeys,
+      playerPrefs,
+      reactions: s.reactions,
+      recentSearches: s.recentSearches,
+      settings: s.userSettings,
+      profile: s.userProfile,
+    };
+
+    const body = JSON.stringify(payload);
+    dirtySyncRef.current = false;
+
+    fetch(`${API_BASE}/user/sync`, {
+      method: 'POST',
+      credentials: 'include',
+      keepalive,
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body,
+    })
+      .then((res) => {
+        if (res.ok) {
+          clearedPlaybackKeysRef.current.clear();
+        } else {
+          dirtySyncRef.current = true;
+        }
+      })
+      .catch(() => {
+        dirtySyncRef.current = true;
+      });
+  }, []);
+
+  const scheduleCloudSync = useCallback((delayMs = 450) => {
+    const s = latestSyncStateRef.current;
+    if (!s.dataOwner || !syncReadyRef.current) return;
+    dirtySyncRef.current = true;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => {
+      flushCloudSync({ keepalive: false });
+    }, delayMs);
+  }, [flushCloudSync]);
+
+  // Apply authoritative account data from server (merging playback positions by newest updatedAt)
+  const hydrateAccountData = useCallback((owner, data) => {
+    if (!owner || !data || typeof data !== 'object') return;
+    setPlaybackOwner(owner);
+
+    if (Array.isArray(data.myList)) {
+      setMyList(data.myList);
+      try { localStorage.setItem(userKey(owner, 'mylist'), JSON.stringify(data.myList)); } catch {}
+    }
+    if (data.myListMeta && typeof data.myListMeta === 'object') {
+      setMyListMeta(prev => {
+        const merged = { ...prev, ...data.myListMeta };
+        try { localStorage.setItem(userKey(owner, 'mylist-meta'), JSON.stringify(merged)); } catch {}
+        return merged;
+      });
+    }
+    if (Array.isArray(data.watchHistory)) {
+      setWatchHistory(data.watchHistory);
+      try { localStorage.setItem(userKey(owner, 'history'), JSON.stringify(data.watchHistory)); } catch {}
+    }
+    if (data.reactions && typeof data.reactions === 'object') {
+      setReactions(data.reactions);
+      try { localStorage.setItem(userKey(owner, 'reactions'), JSON.stringify(data.reactions)); } catch {}
+    }
+    if (Array.isArray(data.recentSearches)) {
+      setRecentSearches(data.recentSearches);
+      try { localStorage.setItem(userKey(owner, 'recent-searches'), JSON.stringify(data.recentSearches)); } catch {}
+    }
+    if (data.settings && typeof data.settings === 'object') {
+      setUserSettings(data.settings);
+      applyAccentColor(data.settings.accentColor || 'red');
+      try { localStorage.setItem(userKey(owner, 'settings'), JSON.stringify(data.settings)); } catch {}
+    }
+    if (data.profile && typeof data.profile === 'object') {
+      setUserProfile(data.profile);
+      try { localStorage.setItem(userKey(owner, 'profile'), JSON.stringify(data.profile)); } catch {}
+    }
+
+    // Timestamp-aware merge for playback progress so newer PC or phone progress is never lost
+    const localPositions = getAllPlaybackPositions(null, owner);
+    const remotePositions = data.playbackPositions && typeof data.playbackPositions === 'object'
+      ? data.playbackPositions
+      : {};
+    const mergedPositions = mergePlaybackPositions(
+      localPositions,
+      remotePositions,
+      clearedPlaybackKeysRef.current
+    );
+    replacePlaybackPositions(mergedPositions, null, { owner, silent: true });
+
+    if (data.playerPrefs && typeof data.playerPrefs === 'object') {
+      savePlayerPreferences(data.playerPrefs, null, { owner, silent: true });
+    }
+
+    setPlaybackSyncVersion(v => v + 1);
+
+    // If local device had newer progress entries than remote, push them back up once sync is enabled
+    const hasNewerLocalProgress = Object.entries(localPositions).some(([key, localEntry]) => {
+      const remoteEntry = remotePositions[key];
+      return !remoteEntry || (localEntry.updatedAt || 0) > (remoteEntry.updatedAt || 0);
+    });
+    if (hasNewerLocalProgress) {
+      dirtySyncRef.current = true;
+    }
+  }, []);
 
   // Reload local user data when switching accounts (suppress cloud sync & stale writes during switch)
   const prevOwnerRef = useRef(dataOwner);
   useEffect(() => {
+    setPlaybackOwner(dataOwner);
     if (prevOwnerRef.current !== dataOwner) {
       prevOwnerRef.current = dataOwner;
       syncReadyRef.current = false;
+      dirtySyncRef.current = false;
+      clearedPlaybackKeysRef.current.clear();
       clearTimeout(syncTimer);
       setMyList(readJson(userKey(dataOwner, 'mylist'), []));
       setMyListMeta(readJson(userKey(dataOwner, 'mylist-meta'), {}));
@@ -233,6 +421,9 @@ export default function App() {
       setUserSettings(readJson(userKey(dataOwner, 'settings'), null));
       setUserProfile(readJson(userKey(dataOwner, 'profile'), null));
       setReactions(readJson(userKey(dataOwner, 'reactions'), {}));
+      const scopedSearches = readJson(userKey(dataOwner, 'recent-searches'), []);
+      setRecentSearches(Array.isArray(scopedSearches) ? scopedSearches : []);
+      setPlaybackSyncVersion(v => v + 1);
       setLoadedOwner(dataOwner);
       if (!dataOwner) {
         syncReadyRef.current = true;
@@ -240,7 +431,60 @@ export default function App() {
     }
   }, [dataOwner]);
 
-  // Fetch latest data from server on mount or when logged-in user changes (cross-device sync)
+  // Restore persistent session from HttpOnly cookie / Bearer token on initial mount
+  useEffect(() => {
+    let cancelled = false;
+
+    fetch(`${API_BASE}/auth/session`, {
+      credentials: 'include',
+      headers: getAuthHeaders(),
+    })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.ok) {
+          const payload = await res.json();
+          if (cancelled || !payload?.authenticated || !payload?.account?.username) return;
+          saveStoredAuth(payload.account, payload.token || null);
+          setPlaybackOwner(payload.account.username);
+          lastRemoteFetchAtRef.current = Date.now();
+          setCurrentUser((prev) => {
+            if (prev?.username === payload.account.username && prev?.email === payload.account.email) {
+              return prev;
+            }
+            return payload.account;
+          });
+          if (payload.data) {
+            hydrateAccountData(payload.account.username, payload.data);
+          }
+          setTimeout(() => {
+            if (!cancelled) {
+              syncReadyRef.current = true;
+              if (dirtySyncRef.current) flushCloudSync({ keepalive: false });
+            }
+          }, 0);
+          return;
+        }
+
+        // Only clear local session on explicit revocation/deleted user; never kick out on offline/5xx or legacy local login
+        if (res.status === 401) {
+          let errBody = null;
+          try { errBody = await res.json(); } catch {}
+          const hasStoredToken = Boolean(getStoredAuthToken());
+          if (hasStoredToken && (errBody?.code === 'USER_NOT_FOUND' || errBody?.code === 'SESSION_REVOKED')) {
+            clearStoredAuth();
+            setPlaybackOwner(null);
+            setCurrentUser(null);
+          }
+        }
+      })
+      .catch(() => {
+        // Offline / transient network error — keep cached login intact!
+      });
+
+    return () => { cancelled = true; };
+  }, [hydrateAccountData, flushCloudSync]);
+
+  // Fetch latest data from server when logged-in user changes (cross-device sync + legacy cached login fallback)
   useEffect(() => {
     if (!dataOwner) {
       syncReadyRef.current = true;
@@ -250,40 +494,112 @@ export default function App() {
     let cancelled = false;
     syncReadyRef.current = false;
 
-    fetch(`${API_BASE}/user/data?username=${encodeURIComponent(dataOwner)}`)
+    fetch(`${API_BASE}/user/data?username=${encodeURIComponent(dataOwner)}`, {
+      credentials: 'include',
+      headers: getAuthHeaders(),
+    })
       .then(r => (r.ok ? r.json() : null))
       .then(data => {
         if (cancelled) return;
         if (data) {
-          if (Array.isArray(data.myList)) {
-            setMyList(data.myList);
-            try { localStorage.setItem(userKey(dataOwner, 'mylist'), JSON.stringify(data.myList)); } catch {}
-          }
-          if (Array.isArray(data.watchHistory)) {
-            setWatchHistory(data.watchHistory);
-            try { localStorage.setItem(userKey(dataOwner, 'history'), JSON.stringify(data.watchHistory)); } catch {}
-          }
-          if (data.settings) {
-            setUserSettings(data.settings);
-            applyAccentColor(data.settings.accentColor || 'red');
-            try { localStorage.setItem(userKey(dataOwner, 'settings'), JSON.stringify(data.settings)); } catch {}
-          }
-          if (data.profile) {
-            setUserProfile(data.profile);
-            try { localStorage.setItem(userKey(dataOwner, 'profile'), JSON.stringify(data.profile)); } catch {}
-          }
+          lastRemoteFetchAtRef.current = Date.now();
+          hydrateAccountData(dataOwner, data);
         }
       })
       .catch(() => {})
       .finally(() => {
         if (!cancelled) {
-          // Delay enabling cloud sync until React commits hydrated state
-          setTimeout(() => { syncReadyRef.current = true; }, 0);
+          setTimeout(() => {
+            if (!cancelled) {
+              syncReadyRef.current = true;
+              if (dirtySyncRef.current) flushCloudSync({ keepalive: false });
+            }
+          }, 0);
         }
       });
 
     return () => { cancelled = true; };
-  }, [dataOwner]);
+  }, [dataOwner, hydrateAccountData, flushCloudSync]);
+
+  // Subscribe to playback position & player preference saves -> live UI update + cloud sync
+  useEffect(() => subscribePlaybackState((evt) => {
+    if (evt?.kind === 'position_cleared' && evt.key) {
+      clearedPlaybackKeysRef.current.add(evt.key);
+    } else if (evt?.kind === 'position_saved' && evt.key) {
+      clearedPlaybackKeysRef.current.delete(evt.key);
+    }
+    setPlaybackSyncVersion(v => v + 1);
+    if (latestSyncStateRef.current.dataOwner && syncReadyRef.current) {
+      scheduleCloudSync(800);
+    }
+  }), [scheduleCloudSync]);
+
+  // Flush pending sync on tab hide / page close / reconnect, and refresh cross-device data on tab focus
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        if (latestSyncStateRef.current.dataOwner && (dirtySyncRef.current || playerTitleRef.current)) {
+          flushCloudSync({ keepalive: true });
+        }
+      } else if (document.visibilityState === 'visible') {
+        const owner = latestSyncStateRef.current.dataOwner;
+        if (!owner || dirtySyncRef.current || playerTitleRef.current) return;
+        if (Date.now() - lastRemoteFetchAtRef.current < 15000) return;
+        lastRemoteFetchAtRef.current = Date.now();
+        fetch(`${API_BASE}/user/data?username=${encodeURIComponent(owner)}`, {
+          credentials: 'include',
+          headers: getAuthHeaders(),
+        })
+          .then(r => (r.ok ? r.json() : null))
+          .then(data => {
+            if (data && latestSyncStateRef.current.dataOwner === owner && !dirtySyncRef.current) {
+              hydrateAccountData(owner, data);
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
+    const handlePageHide = () => {
+      if (latestSyncStateRef.current.dataOwner && (dirtySyncRef.current || playerTitleRef.current)) {
+        flushCloudSync({ keepalive: true });
+      }
+    };
+
+    const handleOnline = () => {
+      if (latestSyncStateRef.current.dataOwner && dirtySyncRef.current) {
+        flushCloudSync({ keepalive: false });
+      }
+    };
+
+    const handleStorage = (e) => {
+      if (e.key === AUTH_USER_KEY) {
+        if (!e.newValue) {
+          setPlaybackOwner(null);
+          setCurrentUser(null);
+        } else {
+          try {
+            const parsed = JSON.parse(e.newValue);
+            if (parsed?.username) {
+              setPlaybackOwner(parsed.username);
+              setCurrentUser(parsed);
+            }
+          } catch {}
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [flushCloudSync, hydrateAccountData]);
 
   // Apply accent color on mount and when settings change
   useEffect(() => {
@@ -302,19 +618,48 @@ export default function App() {
       try { localStorage.setItem(userKey(dataOwner, 'profile'), JSON.stringify(userProfile)); } catch {}
     }
     if (dataOwner && syncReadyRef.current) {
-      syncToCloud(dataOwner, myList, watchHistory, userSettings, userProfile);
+      scheduleCloudSync(450);
     }
-  }, [dataOwner, loadedOwner, myList, watchHistory, userSettings, userProfile]);
+  }, [dataOwner, loadedOwner, myList, watchHistory, userSettings, userProfile, scheduleCloudSync]);
 
   useEffect(() => {
     if (loadedOwner !== dataOwner) return;
     try { localStorage.setItem(userKey(dataOwner, 'mylist-meta'), JSON.stringify(myListMeta)); } catch {}
-  }, [dataOwner, loadedOwner, myListMeta]);
+    if (dataOwner && syncReadyRef.current) {
+      scheduleCloudSync(450);
+    }
+  }, [dataOwner, loadedOwner, myListMeta, scheduleCloudSync]);
 
   useEffect(() => {
     if (loadedOwner !== dataOwner) return;
     try { localStorage.setItem(userKey(dataOwner, 'reactions'), JSON.stringify(reactions)); } catch {}
-  }, [dataOwner, loadedOwner, reactions]);
+    if (dataOwner && syncReadyRef.current) {
+      scheduleCloudSync(450);
+    }
+  }, [dataOwner, loadedOwner, reactions, scheduleCloudSync]);
+
+  useEffect(() => {
+    if (loadedOwner !== dataOwner) return;
+    try { localStorage.setItem(userKey(dataOwner, 'recent-searches'), JSON.stringify(recentSearches)); } catch {}
+    if (dataOwner && syncReadyRef.current) {
+      scheduleCloudSync(600);
+    }
+  }, [dataOwner, loadedOwner, recentSearches, scheduleCloudSync]);
+
+  // ── Recent search helpers (account-scoped + cloud synced) ──
+  const addRecentSearch = useCallback((term) => {
+    const clean = typeof term === 'string' ? term.trim() : '';
+    if (clean.length < 2) return;
+    setRecentSearches(prev => [clean, ...prev.filter(x => x.toLowerCase() !== clean.toLowerCase())].slice(0, 6));
+  }, []);
+
+  const removeRecentSearch = useCallback((term) => {
+    setRecentSearches(prev => prev.filter(x => x !== term));
+  }, []);
+
+  const clearRecentSearches = useCallback(() => {
+    setRecentSearches([]);
+  }, []);
 
   // ── Watch History helpers ──
   const addToHistory = useCallback((item, season, episode, provider) => {
@@ -358,38 +703,69 @@ export default function App() {
   }, []);
 
   // ── Auth handlers ──
-  const handleLogin = useCallback((account, serverData) => {
+  const handleLogin = useCallback((account, serverData, token = null) => {
     syncReadyRef.current = false;
+    dirtySyncRef.current = false;
+    clearedPlaybackKeysRef.current.clear();
     clearTimeout(syncTimer);
-    const json = JSON.stringify(account);
-    try { localStorage.setItem('nova-current-user', json); } catch {}
-    try { sessionStorage.setItem('nova-current-user', json); } catch {}
 
-    // Pre-write serverData to localStorage so the dataOwner switch reads fresh data
-    if (serverData) {
+    saveStoredAuth(account, token);
+    setPlaybackOwner(account?.username || null);
+
+    // Pre-write serverData to localStorage so the dataOwner switch reads fresh data immediately
+    if (serverData && account?.username) {
+      const owner = account.username;
       if (Array.isArray(serverData.myList)) {
-        try { localStorage.setItem(userKey(account.username, 'mylist'), JSON.stringify(serverData.myList)); } catch {}
+        try { localStorage.setItem(userKey(owner, 'mylist'), JSON.stringify(serverData.myList)); } catch {}
+      }
+      if (serverData.myListMeta && typeof serverData.myListMeta === 'object') {
+        try { localStorage.setItem(userKey(owner, 'mylist-meta'), JSON.stringify(serverData.myListMeta)); } catch {}
       }
       if (Array.isArray(serverData.watchHistory)) {
-        try { localStorage.setItem(userKey(account.username, 'history'), JSON.stringify(serverData.watchHistory)); } catch {}
+        try { localStorage.setItem(userKey(owner, 'history'), JSON.stringify(serverData.watchHistory)); } catch {}
+      }
+      if (serverData.reactions && typeof serverData.reactions === 'object') {
+        try { localStorage.setItem(userKey(owner, 'reactions'), JSON.stringify(serverData.reactions)); } catch {}
+      }
+      if (Array.isArray(serverData.recentSearches)) {
+        try { localStorage.setItem(userKey(owner, 'recent-searches'), JSON.stringify(serverData.recentSearches)); } catch {}
+      }
+      if (serverData.playbackPositions && typeof serverData.playbackPositions === 'object') {
+        const merged = mergePlaybackPositions(
+          getAllPlaybackPositions(null, owner),
+          serverData.playbackPositions
+        );
+        replacePlaybackPositions(merged, null, { owner, silent: true });
+      }
+      if (serverData.playerPrefs && typeof serverData.playerPrefs === 'object') {
+        savePlayerPreferences(serverData.playerPrefs, null, { owner, silent: true });
       }
       if (serverData.settings) {
         applyAccentColor(serverData.settings.accentColor || 'red');
-        try { localStorage.setItem(userKey(account.username, 'settings'), JSON.stringify(serverData.settings)); } catch {}
+        try { localStorage.setItem(userKey(owner, 'settings'), JSON.stringify(serverData.settings)); } catch {}
       }
       if (serverData.profile) {
-        try { localStorage.setItem(userKey(account.username, 'profile'), JSON.stringify(serverData.profile)); } catch {}
+        try { localStorage.setItem(userKey(owner, 'profile'), JSON.stringify(serverData.profile)); } catch {}
       }
     }
 
+    setPlaybackSyncVersion(v => v + 1);
     setCurrentUser(account);
     setCurrentView('home');
   }, []);
 
   const handleSignOut = useCallback(() => {
     clearTimeout(syncTimer);
-    try { localStorage.removeItem('nova-current-user'); } catch {}
-    try { sessionStorage.removeItem('nova-current-user'); } catch {}
+    dirtySyncRef.current = false;
+    clearedPlaybackKeysRef.current.clear();
+    fetch(`${API_BASE}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAuthHeaders(),
+    }).catch(() => {});
+    clearStoredAuth();
+    setPlaybackOwner(null);
+    setPlaybackSyncVersion(v => v + 1);
     setCurrentUser(null);
     setPlayerTitle(null);
     setSelectedTitle(null);
@@ -715,9 +1091,11 @@ export default function App() {
     playTitle,
     searchOpen, setSearchOpen,
     myListTab, setMyListTab,
-    myList, myListSet, myListItems, toggleMyList,
+    myList, myListSet, myListItems, myListMeta, toggleMyList,
     watchHistory, addToHistory, removeFromHistory, clearHistory,
     reactions, toggleReaction,
+    recentSearches, addRecentSearch, removeRecentSearch, clearRecentSearches,
+    playbackSyncVersion,
     catalog, allTitles, loading,
     currentUser, handleLogin, handleSignOut,
     userSettings, setUserSettings,
@@ -726,9 +1104,11 @@ export default function App() {
     applyAccentColor,
   }), [
     currentView, selectedTitle, playerTitle, playerSeason, playerEpisode,
-    playTitle, searchOpen, myListTab, myList, myListSet, myListItems, toggleMyList,
+    playTitle, searchOpen, myListTab, myList, myListSet, myListItems, myListMeta, toggleMyList,
     watchHistory, addToHistory, removeFromHistory, clearHistory,
     reactions, toggleReaction,
+    recentSearches, addRecentSearch, removeRecentSearch, clearRecentSearches,
+    playbackSyncVersion,
     catalog, allTitles, loading,
     currentUser, handleLogin, handleSignOut, userSettings, userProfile,
   ]);

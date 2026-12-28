@@ -415,7 +415,7 @@ const QUICK_CATEGORIES = [
 ];
 
 export default function HomeView() {
-  const { catalog, watchHistory, allTitles, loading, setCurrentView, setMyListTab } = useContext(AppContext);
+  const { catalog, watchHistory, allTitles, loading, setCurrentView, setMyListTab, playbackSyncVersion } = useContext(AppContext);
 
   const featured = useMemo(
     () => (catalog.trending || []).filter(t => t.featured && t.backdrop),
@@ -458,7 +458,7 @@ export default function HomeView() {
       if (items.length >= 20) break;
     }
     return items;
-  }, [watchHistory, allTitles]);
+  }, [watchHistory, allTitles, playbackSyncVersion]);
 
   const handleContinueSeeAll = useCallback(() => {
     setMyListTab?.('continue');

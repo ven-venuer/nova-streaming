@@ -361,9 +361,23 @@ export default function VideoPlayer() {
     });
   }, [mediaId, isTv, currentSeason, currentEpisode, provider]);
 
-  // Save position on unmount / title change
-  useEffect(() => () => {
-    persistCurrentPosition();
+  // Save position on unmount, tab hide, or page close so mid-playback progress is never lost
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        persistCurrentPosition();
+      }
+    };
+    const handlePageHide = () => {
+      persistCurrentPosition();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      persistCurrentPosition();
+    };
   }, [persistCurrentPosition]);
 
   // Reset per-episode playback position when title or episode changes

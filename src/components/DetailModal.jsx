@@ -16,7 +16,7 @@ export default function DetailModal({ item: propItem }) {
   const {
     selectedTitle, setSelectedTitle, playTitle,
     toggleMyList, myList, reactions, toggleReaction,
-    allTitles, watchHistory,
+    allTitles, watchHistory, playbackSyncVersion,
   } = useContext(AppContext);
 
   const lastItemRef = useRef(propItem || selectedTitle);
@@ -244,7 +244,7 @@ export default function DetailModal({ item: propItem }) {
       season: d.type === 'tv' ? playSeason : null,
       episode: d.type === 'tv' ? playEpisode : null,
     });
-  }, [itemId, d.type, playSeason, playEpisode]);
+  }, [itemId, d.type, playSeason, playEpisode, playbackSyncVersion]);
 
   const primaryProgressPct = useMemo(() => {
     if (!primaryPlaybackPos) return 0;

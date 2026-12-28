@@ -37,6 +37,10 @@ export default function SearchOverlay() {
     toggleMyList,
     userSettings,
     watchHistory,
+    recentSearches: ctxRecentSearches,
+    addRecentSearch: ctxAddRecentSearch,
+    removeRecentSearch: ctxRemoveRecentSearch,
+    clearRecentSearches: ctxClearRecentSearches,
   } = useContext(AppContext);
 
   const [query, setQuery] = useState('');
@@ -46,8 +50,10 @@ export default function SearchOverlay() {
   const [hasSearched, setHasSearched] = useState(false);
   const [mediaFilter, setMediaFilter] = useState('all'); // 'all' | 'movie' | 'tv'
   const [activeIdx, setActiveIdx] = useState(-1);
-  const [recentSearches, setRecentSearches] = useState(loadRecentSearches);
+  const [localRecentSearches, setLocalRecentSearches] = useState(loadRecentSearches);
   const [retryNonce, setRetryNonce] = useState(0);
+
+  const recentSearches = Array.isArray(ctxRecentSearches) ? ctxRecentSearches : localRecentSearches;
 
   const inputRef = useRef(null);
   const debounceRef = useRef(null);
@@ -60,7 +66,9 @@ export default function SearchOverlay() {
   // Focus input on open, reset transient search state on close
   useEffect(() => {
     if (searchOpen) {
-      setRecentSearches(loadRecentSearches());
+      if (!Array.isArray(ctxRecentSearches)) {
+        setLocalRecentSearches(loadRecentSearches());
+      }
       setActiveIdx(-1);
       // Focus immediately and on next frame for reliable desktop & mobile focus
       inputRef.current?.focus();
@@ -147,25 +155,37 @@ export default function SearchOverlay() {
   const saveRecentSearch = useCallback((term) => {
     const clean = (term || '').trim();
     if (clean.length < 2) return;
-    setRecentSearches(prev => {
+    if (ctxAddRecentSearch) {
+      ctxAddRecentSearch(clean);
+      return;
+    }
+    setLocalRecentSearches(prev => {
       const next = [clean, ...prev.filter(s => s.toLowerCase() !== clean.toLowerCase())].slice(0, MAX_RECENT);
       persistRecentSearches(next);
       return next;
     });
-  }, []);
+  }, [ctxAddRecentSearch]);
 
   const removeRecentSearch = useCallback((term) => {
-    setRecentSearches(prev => {
+    if (ctxRemoveRecentSearch) {
+      ctxRemoveRecentSearch(term);
+      return;
+    }
+    setLocalRecentSearches(prev => {
       const next = prev.filter(s => s !== term);
       persistRecentSearches(next);
       return next;
     });
-  }, []);
+  }, [ctxRemoveRecentSearch]);
 
   const clearRecentSearches = useCallback(() => {
-    setRecentSearches([]);
+    if (ctxClearRecentSearches) {
+      ctxClearRecentSearches();
+      return;
+    }
+    setLocalRecentSearches([]);
     persistRecentSearches([]);
-  }, []);
+  }, [ctxClearRecentSearches]);
 
   const closeOverlay = useCallback(() => {
     setSearchOpen(false);

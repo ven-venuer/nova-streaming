@@ -6,10 +6,319 @@ import crypto from 'crypto';
 import { getDb } from './db.js';
 
 const app = express();
-app.use(cors());
-app.use(express.json());
+app.use(cors({ origin: true, credentials: true }));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.text({ type: 'text/plain', limit: '1mb' }));
 
-// ── In-memory store for verification codes (short-lived, OK for serverless) ──
+// Parse JSON strings sent via navigator.sendBeacon (Content-Type: text/plain)
+app.use((req, _res, next) => {
+  if (typeof req.body === 'string' && req.body.trim().startsWith('{')) {
+    try {
+      req.body = JSON.parse(req.body);
+    } catch {
+      // Leave body untouched if not JSON
+    }
+  }
+  next();
+});
+
+// ── Test/DI hook for DB resolution (defaults to MongoDB getDb) ──
+let dbResolver = getDb;
+export function setDbResolver(fn) {
+  dbResolver = typeof fn === 'function' ? fn : getDb;
+}
+
+// ── Persistent Session Token Helpers (Stateless HMAC-SHA256, 365-day TTL) ──
+const SESSION_COOKIE_NAME = 'nova_session';
+const SESSION_TTL_SECONDS = 365 * 24 * 60 * 60; // 1 year
+const SESSION_ROLLING_REFRESH_SECONDS = 7 * 24 * 60 * 60; // refresh cookie if >7d old
+
+function getSessionSecret() {
+  const base =
+    process.env.SESSION_SECRET ||
+    process.env.JWT_SECRET ||
+    process.env.NOVASTORAGE_MONGODB_URI ||
+    process.env.MONGODB_URI ||
+    'nova-streaming-local-dev-session-secret';
+  return crypto.createHash('sha256').update(`nova-session-v1:${base}`).digest();
+}
+
+export function signSessionToken({ username, email, sessionVersion = 1 }, ttlSeconds = SESSION_TTL_SECONDS) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload = {
+    u: String(username),
+    e: String(email || '').toLowerCase(),
+    v: Number(sessionVersion) || 1,
+    iat: nowSec,
+    exp: nowSec + ttlSeconds,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifySessionToken(token) {
+  if (typeof token !== 'string' || !token.includes('.')) return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, providedSig] = parts;
+  if (!encoded || !providedSig) return null;
+
+  const expectedSig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
+  const a = Buffer.from(providedSig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload || typeof payload.u !== 'string' || !payload.u.trim()) return null;
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(cookieHeader) {
+  const out = {};
+  if (typeof cookieHeader !== 'string' || !cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function isSecureRequest(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return Boolean(req.secure || proto === 'https' || process.env.NODE_ENV === 'production');
+}
+
+function setSessionCookie(req, res, token) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${SESSION_TTL_SECONDS}`,
+  ];
+  if (isSecureRequest(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req, res) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (isSecureRequest(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function extractRequestToken(req) {
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return cookies[SESSION_COOKIE_NAME];
+  }
+  const auth = req.headers.authorization;
+  if (typeof auth === 'string' && auth.toLowerCase().startsWith('bearer ')) {
+    const bearer = auth.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  return null;
+}
+
+function getSessionFromRequest(req) {
+  const token = extractRequestToken(req);
+  if (!token) return null;
+  return verifySessionToken(token);
+}
+
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildUsernameFilter(username) {
+  const trimmed = String(username || '').trim();
+  const lower = trimmed.toLowerCase();
+  return {
+    $or: [
+      { usernameLower: lower },
+      { username: { $regex: new RegExp(`^${escapeRegex(trimmed)}$`, 'i') } },
+    ],
+  };
+}
+
+// ── Account Data Sanitization & Merging ──
+function sanitizePlaybackPositions(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const out = {};
+  for (const [key, val] of Object.entries(input)) {
+    if (!/^(movie|tv):[a-zA-Z0-9_-]{1,32}(:s\d{1,4}:e\d{1,5})?$/.test(key)) continue;
+    if (!val || typeof val !== 'object') continue;
+    const currentTime = Number(val.currentTime);
+    if (!Number.isFinite(currentTime) || currentTime < 5 || currentTime >= 86400) continue;
+    const rawDur = Number(val.duration);
+    const duration = Number.isFinite(rawDur) && rawDur > 0 && rawDur < 86400 ? Math.floor(rawDur) : 0;
+    const rawProg = Number(val.progress);
+    const progress = Number.isFinite(rawProg) && rawProg >= 0 && rawProg <= 100
+      ? +rawProg.toFixed(1)
+      : (duration > 0 ? +Math.min(100, (currentTime / duration) * 100).toFixed(1) : 0);
+    const rawUpdated = Number(val.updatedAt);
+    const updatedAt = Number.isFinite(rawUpdated) && rawUpdated > 0 ? Math.floor(rawUpdated) : Date.now();
+    out[key] = {
+      currentTime: Math.floor(currentTime),
+      duration,
+      progress,
+      providerId: typeof val.providerId === 'string' && val.providerId.trim() ? val.providerId.trim().slice(0, 32) : null,
+      updatedAt,
+    };
+  }
+  const keys = Object.keys(out);
+  if (keys.length > 200) {
+    keys
+      .sort((a, b) => (out[a]?.updatedAt || 0) - (out[b]?.updatedAt || 0))
+      .slice(0, keys.length - 200)
+      .forEach((k) => delete out[k]);
+  }
+  return out;
+}
+
+function mergeServerPlaybackPositions(existing, incoming, clearedKeys = []) {
+  const merged = { ...sanitizePlaybackPositions(existing) };
+  const incomingClean = sanitizePlaybackPositions(incoming);
+  for (const [key, val] of Object.entries(incomingClean)) {
+    const prev = merged[key];
+    if (!prev || val.updatedAt >= prev.updatedAt) {
+      merged[key] = val;
+    }
+  }
+  if (Array.isArray(clearedKeys)) {
+    for (const k of clearedKeys) {
+      if (typeof k === 'string') delete merged[k];
+    }
+  }
+  return sanitizePlaybackPositions(merged);
+}
+
+function sanitizeMyListMeta(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const out = {};
+  const entries = Object.entries(input).slice(0, 300);
+  for (const [id, item] of entries) {
+    if (!item || typeof item !== 'object') continue;
+    const cleanId = item.tmdbId || item.id || id;
+    out[String(id)] = {
+      id: cleanId,
+      tmdbId: cleanId,
+      type: item.type === 'tv' ? 'tv' : 'movie',
+      title: typeof item.title === 'string' ? item.title.slice(0, 200) : 'Untitled',
+      poster: typeof item.poster === 'string' ? item.poster : null,
+      backdrop: typeof item.backdrop === 'string' ? item.backdrop : null,
+      thumbnail: typeof item.thumbnail === 'string' ? item.thumbnail : null,
+      score: Number.isFinite(Number(item.score)) ? Number(item.score) : 0,
+      matchScore: Number.isFinite(Number(item.matchScore)) ? Number(item.matchScore) : 80,
+      year: typeof item.year === 'string' ? item.year.slice(0, 10) : '',
+      rating: typeof item.rating === 'string' ? item.rating.slice(0, 16) : 'PG-13',
+      genre: Array.isArray(item.genre) ? item.genre.slice(0, 10) : [],
+      genreNames: Array.isArray(item.genreNames) ? item.genreNames.slice(0, 10) : [],
+      description: typeof item.description === 'string' ? item.description.slice(0, 600) : '',
+    };
+  }
+  return out;
+}
+
+function sanitizeReactions(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const out = {};
+  const entries = Object.entries(input).slice(0, 500);
+  for (const [id, kind] of entries) {
+    if (kind === 'like' || kind === 'dislike') {
+      out[String(id)] = kind;
+    }
+  }
+  return out;
+}
+
+function sanitizeRecentSearches(input) {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of input) {
+    if (typeof raw !== 'string') continue;
+    const cleaned = raw.trim().slice(0, 80);
+    if (!cleaned) continue;
+    const lower = cleaned.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(cleaned);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+function sanitizePlayerPrefs(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const out = {};
+  if ('preferredProvider' in input) {
+    out.preferredProvider = typeof input.preferredProvider === 'string' ? input.preferredProvider.slice(0, 32) : null;
+  }
+  if ('volume' in input && Number.isFinite(Number(input.volume))) {
+    out.volume = Math.max(0, Math.min(1, Number(input.volume)));
+  }
+  if ('muted' in input) out.muted = Boolean(input.muted);
+  if ('playbackRate' in input && Number.isFinite(Number(input.playbackRate))) {
+    out.playbackRate = Math.max(0.25, Math.min(4, Number(input.playbackRate)));
+  }
+  if ('subtitleEnabled' in input) out.subtitleEnabled = Boolean(input.subtitleEnabled);
+  if ('subtitleLang' in input && typeof input.subtitleLang === 'string') {
+    out.subtitleLang = input.subtitleLang.trim().slice(0, 16) || 'en';
+  }
+  return out;
+}
+
+function formatUserAccount(user) {
+  return {
+    username: user.username,
+    email: user.email,
+    plan: user.plan || 'Premium',
+    createdAt: user.createdAt,
+  };
+}
+
+function formatUserData(user) {
+  return {
+    myList: Array.isArray(user.myList) ? user.myList : [],
+    myListMeta: user.myListMeta && typeof user.myListMeta === 'object' ? user.myListMeta : {},
+    watchHistory: Array.isArray(user.watchHistory) ? user.watchHistory : [],
+    playbackPositions: user.playbackPositions && typeof user.playbackPositions === 'object' ? user.playbackPositions : {},
+    playerPrefs: user.playerPrefs && typeof user.playerPrefs === 'object' ? user.playerPrefs : null,
+    reactions: user.reactions && typeof user.reactions === 'object' ? user.reactions : {},
+    recentSearches: Array.isArray(user.recentSearches) ? user.recentSearches : [],
+    settings: user.settings && typeof user.settings === 'object' ? user.settings : null,
+    profile: user.profile && typeof user.profile === 'object' ? user.profile : null,
+    updatedAt: typeof user.updatedAt === 'number' ? user.updatedAt : null,
+  };
+}
+
+// ── In-memory fallback store for verification codes (also persisted to MongoDB when available) ──
 const pendingCodes = new Map();
 
 // ── Email transporter ──
@@ -74,50 +383,73 @@ async function sendVerificationEmail(to, code, type) {
 }
 
 // ═══════════════════════════════════════════════════
-//  AUTH ROUTES (MongoDB-backed)
+//  AUTH ROUTES (MongoDB-backed + Persistent 1-Year Sessions)
 // ═══════════════════════════════════════════════════
 
 // ── Register ──
 app.post('/api/auth/register', async (req, res) => {
   try {
-    const { username, email, password } = req.body;
+    const { username, email, password, guestData } = req.body;
     if (!username || !email || !password) {
       return res.status(400).json({ error: 'Username, email, and password are required.' });
     }
 
-    const db = await getDb();
+    const cleanUsername = String(username).trim();
+    const cleanEmail = String(email).toLowerCase().trim();
+    const db = await dbResolver();
     const users = db.collection('users');
 
-    // Check duplicates
+    // Check duplicates (regex-safe)
     const existingUser = await users.findOne({
       $or: [
-        { username: { $regex: new RegExp(`^${username}$`, 'i') } },
-        { email: email.toLowerCase() },
-      ]
+        { usernameLower: cleanUsername.toLowerCase() },
+        { username: { $regex: new RegExp(`^${escapeRegex(cleanUsername)}$`, 'i') } },
+        { email: cleanEmail },
+      ],
     });
     if (existingUser) {
-      if (existingUser.username.toLowerCase() === username.toLowerCase()) {
+      if (existingUser.username.toLowerCase() === cleanUsername.toLowerCase()) {
         return res.status(409).json({ error: 'Username already taken.' });
       }
       return res.status(409).json({ error: 'An account with that email already exists.' });
     }
 
-    // Create account
+    // Carry over optional guest data so watch history / favorites / progress aren't lost on sign-up
+    const g = guestData && typeof guestData === 'object' ? guestData : {};
+    const now = Date.now();
     const account = {
-      username: username.trim(),
-      email: email.toLowerCase().trim(),
+      username: cleanUsername,
+      usernameLower: cleanUsername.toLowerCase(),
+      email: cleanEmail,
       passwordHash: hashPassword(password),
+      sessionVersion: 1,
       plan: 'Premium',
       createdAt: new Date(),
-      myList: [],
-      watchHistory: [],
+      updatedAt: now,
+      myList: Array.isArray(g.myList) ? g.myList.slice(0, 300) : [],
+      myListMeta: sanitizeMyListMeta(g.myListMeta),
+      watchHistory: Array.isArray(g.watchHistory) ? g.watchHistory.slice(0, 100) : [],
+      playbackPositions: sanitizePlaybackPositions(g.playbackPositions),
+      playerPrefs: sanitizePlayerPrefs(g.playerPrefs),
+      reactions: sanitizeReactions(g.reactions),
+      recentSearches: sanitizeRecentSearches(g.recentSearches),
+      settings: g.settings && typeof g.settings === 'object' ? g.settings : null,
+      profile: { name: cleanUsername, email: cleanEmail, plan: 'Premium' },
     };
     await users.insertOne(account);
 
-    // Return safe user object (no password hash)
+    const token = signSessionToken({
+      username: account.username,
+      email: account.email,
+      sessionVersion: account.sessionVersion,
+    });
+    setSessionCookie(req, res, token);
+
     res.json({
       success: true,
-      account: { username: account.username, email: account.email, plan: account.plan, createdAt: account.createdAt },
+      token,
+      account: formatUserAccount(account),
+      data: formatUserData(account),
     });
   } catch (err) {
     console.error('Register error:', err);
@@ -133,16 +465,18 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ error: 'Username and password are required.' });
     }
 
-    const db = await getDb();
+    const db = await dbResolver();
     const users = db.collection('users');
 
-    // Find by username or email
-    const input = username.trim().toLowerCase();
+    // Find by username or email (regex-safe)
+    const input = String(username).trim();
+    const inputLower = input.toLowerCase();
     const user = await users.findOne({
       $or: [
-        { username: { $regex: new RegExp(`^${input}$`, 'i') } },
-        { email: input },
-      ]
+        { usernameLower: inputLower },
+        { username: { $regex: new RegExp(`^${escapeRegex(input)}$`, 'i') } },
+        { email: inputLower },
+      ],
     });
 
     if (!user) {
@@ -153,11 +487,18 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Incorrect password.' });
     }
 
-    // Return account + user data
+    const token = signSessionToken({
+      username: user.username,
+      email: user.email,
+      sessionVersion: user.sessionVersion || 1,
+    });
+    setSessionCookie(req, res, token);
+
     res.json({
       success: true,
-      account: { username: user.username, email: user.email, plan: user.plan || 'Premium', createdAt: user.createdAt },
-      data: { myList: user.myList || [], watchHistory: user.watchHistory || [], settings: user.settings || null, profile: user.profile || null },
+      token,
+      account: formatUserAccount(user),
+      data: formatUserData(user),
     });
   } catch (err) {
     console.error('Login error:', err);
@@ -165,66 +506,190 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// ── Sync user data (myList + watchHistory + settings + profile) ──
+// ── Restore Persistent Session (Cookie or Bearer Token) ──
+app.get('/api/auth/session', async (req, res) => {
+  try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      return res.status(401).json({ authenticated: false, code: 'NO_SESSION', error: 'Not authenticated.' });
+    }
+
+    const db = await dbResolver();
+    const user = await db.collection('users').findOne(buildUsernameFilter(session.u));
+    if (!user) {
+      clearSessionCookie(req, res);
+      return res.status(401).json({ authenticated: false, code: 'USER_NOT_FOUND', error: 'Account not found.' });
+    }
+
+    const userVersion = user.sessionVersion || 1;
+    if (session.v !== userVersion) {
+      clearSessionCookie(req, res);
+      return res.status(401).json({ authenticated: false, code: 'SESSION_REVOKED', error: 'Session expired. Please sign in again.' });
+    }
+
+    // Rolling refresh: reissue cookie if older than 7 days so active users stay signed in indefinitely
+    const nowSec = Math.floor(Date.now() / 1000);
+    let activeToken = extractRequestToken(req);
+    if (nowSec - (session.iat || 0) >= SESSION_ROLLING_REFRESH_SECONDS) {
+      activeToken = signSessionToken({
+        username: user.username,
+        email: user.email,
+        sessionVersion: userVersion,
+      });
+      setSessionCookie(req, res, activeToken);
+    }
+
+    res.json({
+      authenticated: true,
+      token: activeToken,
+      account: formatUserAccount(user),
+      data: formatUserData(user),
+    });
+  } catch (err) {
+    console.error('Session restore error:', err);
+    res.status(500).json({ authenticated: false, error: 'Failed to verify session.' });
+  }
+});
+
+// ── Logout (clears HttpOnly persistent cookie) ──
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ success: true });
+});
+
+// ── Sync full user data (myList, myListMeta, watchHistory, playbackPositions, playerPrefs, reactions, recentSearches, settings, profile) ──
 app.post('/api/user/sync', async (req, res) => {
   try {
-    const { username, myList, watchHistory, settings, profile } = req.body;
-    if (!username) return res.status(400).json({ error: 'Username required.' });
+    const session = getSessionFromRequest(req);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const targetUsername = session?.u || (typeof body.username === 'string' ? body.username.trim() : '');
+    if (!targetUsername) return res.status(400).json({ error: 'Username or active session required.' });
 
-    const db = await getDb();
+    const {
+      myList,
+      myListMeta,
+      watchHistory,
+      playbackPositions,
+      clearedPlaybackKeys,
+      playerPrefs,
+      reactions,
+      recentSearches,
+      settings,
+      profile,
+    } = body;
+
+    const db = await dbResolver();
+    const users = db.collection('users');
+    const filter = buildUsernameFilter(targetUsername);
     const update = {};
-    if (Array.isArray(myList)) update.myList = myList;
+
+    if (Array.isArray(myList)) update.myList = myList.slice(0, 300);
+    if (myListMeta && typeof myListMeta === 'object' && !Array.isArray(myListMeta)) {
+      update.myListMeta = sanitizeMyListMeta(myListMeta);
+    }
     if (Array.isArray(watchHistory)) update.watchHistory = watchHistory.slice(0, 100);
-    if (settings && typeof settings === 'object') update.settings = settings;
-    if (profile && typeof profile === 'object') update.profile = profile;
+    if (playbackPositions && typeof playbackPositions === 'object' && !Array.isArray(playbackPositions)) {
+      // Timestamp-aware merge on server so concurrent PC + phone progress never overwrites newer progress
+      const existingDoc = await users.findOne(filter, { projection: { playbackPositions: 1 } });
+      update.playbackPositions = mergeServerPlaybackPositions(
+        existingDoc?.playbackPositions || {},
+        playbackPositions,
+        clearedPlaybackKeys
+      );
+    }
+    if (playerPrefs && typeof playerPrefs === 'object') {
+      const cleanPrefs = sanitizePlayerPrefs(playerPrefs);
+      if (cleanPrefs) update.playerPrefs = cleanPrefs;
+    }
+    if (reactions && typeof reactions === 'object' && !Array.isArray(reactions)) {
+      update.reactions = sanitizeReactions(reactions);
+    }
+    if (Array.isArray(recentSearches)) {
+      update.recentSearches = sanitizeRecentSearches(recentSearches);
+    }
+    if (settings && typeof settings === 'object' && !Array.isArray(settings)) update.settings = settings;
+    if (profile && typeof profile === 'object' && !Array.isArray(profile)) update.profile = profile;
 
     if (Object.keys(update).length === 0) return res.json({ success: true });
 
-    await db.collection('users').updateOne(
-      { username: { $regex: new RegExp(`^${username}$`, 'i') } },
-      { $set: update }
-    );
-    res.json({ success: true });
+    const updatedAt = Date.now();
+    update.updatedAt = updatedAt;
+    update.usernameLower = targetUsername.toLowerCase();
+
+    await users.updateOne(filter, { $set: update });
+    res.json({ success: true, updatedAt });
   } catch (err) {
     console.error('Sync error:', err);
     res.status(500).json({ error: 'Sync failed.' });
   }
 });
 
-// ── Fetch user data ──
+// ── Fetch full user data ──
 app.get('/api/user/data', async (req, res) => {
   try {
-    const { username } = req.query;
-    if (!username) return res.status(400).json({ error: 'Username required.' });
+    const session = getSessionFromRequest(req);
+    const targetUsername = session?.u || (typeof req.query.username === 'string' ? req.query.username.trim() : '');
+    if (!targetUsername) return res.status(400).json({ error: 'Username or active session required.' });
 
-    const db = await getDb();
+    const db = await dbResolver();
     const user = await db.collection('users').findOne(
-      { username: { $regex: new RegExp(`^${username}$`, 'i') } },
-      { projection: { myList: 1, watchHistory: 1, settings: 1, profile: 1, _id: 0 } }
+      buildUsernameFilter(targetUsername),
+      {
+        projection: {
+          myList: 1,
+          myListMeta: 1,
+          watchHistory: 1,
+          playbackPositions: 1,
+          playerPrefs: 1,
+          reactions: 1,
+          recentSearches: 1,
+          settings: 1,
+          profile: 1,
+          updatedAt: 1,
+          _id: 0,
+        },
+      }
     );
 
     if (!user) return res.status(404).json({ error: 'User not found.' });
-    res.json({ myList: user.myList || [], watchHistory: user.watchHistory || [], settings: user.settings || null, profile: user.profile || null });
+    res.json(formatUserData(user));
   } catch (err) {
     console.error('Fetch data error:', err);
     res.status(500).json({ error: 'Failed to fetch data.' });
   }
 });
 
-// ── Email verification (for future use / optional) ──
+// ── Email verification (persisted to MongoDB when available, with in-memory fallback) ──
 app.post('/api/auth/send-code', async (req, res) => {
   const { email, username, passwordHash, type } = req.body;
   if (!email || !type) return res.status(400).json({ error: 'Email and type are required.' });
 
+  const cleanEmail = String(email).toLowerCase().trim();
   const code = generateCode();
-  pendingCodes.set(email.toLowerCase(), {
-    code, type, username, passwordHash,
+  const record = {
+    email: cleanEmail,
+    code,
+    type,
+    username,
+    passwordHash,
     expiresAt: Date.now() + 10 * 60 * 1000,
-  });
+  };
+  pendingCodes.set(cleanEmail, record);
 
   try {
-    const result = await sendVerificationEmail(email, code, type);
-    console.log(`✅ Code sent to ${email}: ${code}`);
+    const db = await dbResolver();
+    await db.collection('verification_codes').updateOne(
+      { email: cleanEmail },
+      { $set: record },
+      { upsert: true }
+    );
+  } catch {
+    // Fallback to in-memory map if DB unavailable
+  }
+
+  try {
+    const result = await sendVerificationEmail(cleanEmail, code, type);
+    console.log(`✅ Code sent to ${cleanEmail}: ${code}`);
     res.json({ success: true, previewUrl: result.previewUrl || null });
   } catch (err) {
     console.error('Failed to send email:', err);
@@ -232,20 +697,38 @@ app.post('/api/auth/send-code', async (req, res) => {
   }
 });
 
-app.post('/api/auth/verify-code', (req, res) => {
+app.post('/api/auth/verify-code', async (req, res) => {
   const { email, code } = req.body;
   if (!email || !code) return res.status(400).json({ error: 'Email and code are required.' });
 
-  const pending = pendingCodes.get(email.toLowerCase());
+  const cleanEmail = String(email).toLowerCase().trim();
+  let pending = pendingCodes.get(cleanEmail) || null;
+  if (!pending) {
+    try {
+      const db = await dbResolver();
+      pending = await db.collection('verification_codes').findOne({ email: cleanEmail });
+    } catch {
+      // Ignore DB lookup errors
+    }
+  }
+
   if (!pending) return res.status(400).json({ error: 'No verification code found. Request a new one.' });
   if (Date.now() > pending.expiresAt) {
-    pendingCodes.delete(email.toLowerCase());
+    pendingCodes.delete(cleanEmail);
+    try {
+      const db = await dbResolver();
+      await db.collection('verification_codes').deleteOne({ email: cleanEmail });
+    } catch {}
     return res.status(400).json({ error: 'Code expired. Request a new one.' });
   }
   if (pending.code !== code) return res.status(400).json({ error: 'Incorrect code. Try again.' });
 
   const result = { success: true, type: pending.type, username: pending.username, passwordHash: pending.passwordHash };
-  pendingCodes.delete(email.toLowerCase());
+  pendingCodes.delete(cleanEmail);
+  try {
+    const db = await dbResolver();
+    await db.collection('verification_codes').deleteOne({ email: cleanEmail });
+  } catch {}
   res.json(result);
 });
 
@@ -255,9 +738,9 @@ app.post('/api/auth/reset-password', async (req, res) => {
     const { email, newPassword } = req.body;
     if (!email || !newPassword) return res.status(400).json({ error: 'Email and new password required.' });
 
-    const db = await getDb();
+    const db = await dbResolver();
     const result = await db.collection('users').updateOne(
-      { email: email.toLowerCase() },
+      { email: String(email).toLowerCase().trim() },
       { $set: { passwordHash: hashPassword(newPassword) } }
     );
     if (result.matchedCount === 0) return res.status(404).json({ error: 'Account not found.' });
@@ -361,7 +844,6 @@ app.get('/api/stream-source', async (req, res) => {
       }
     }
 
-    // 1. Check configured authorized catalog map (keyed by "movie:<id>" or "tv:<id>:s<S>:e<E>")
     const catalog = parseAuthorizedCatalog();
     if (catalog) {
       const lookupKey = mediaType === 'tv' ? `tv:${id}:s${sNum}:e${eNum}` : `movie:${id}`;
@@ -385,7 +867,6 @@ app.get('/api/stream-source', async (req, res) => {
       }
     }
 
-    // 2. Check optional authorized CDN base URL (for self-hosted/licensed HLS assets)
     const baseUrl = validateServerStreamUrl(process.env.AUTHORIZED_STREAM_BASE_URL || '');
     if (baseUrl) {
       const cleanBase = baseUrl.replace(/\/+$/, '');
@@ -434,7 +915,7 @@ app.get('/api/sources/health', (req, res) => {
 // Health check
 app.get('/api/health', async (req, res) => {
   try {
-    const db = await getDb();
+    const db = await dbResolver();
     await db.command({ ping: 1 });
     res.json({ status: 'ok', db: 'connected' });
   } catch (err) {
