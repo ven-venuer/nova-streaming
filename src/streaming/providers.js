@@ -219,6 +219,33 @@ export const STREAM_PROVIDERS = [
 
 export const DEFAULT_EMBED_PROVIDER_ID = 'cinesrc';
 
+/**
+ * Browser-native iframe sandbox policy that blocks ALL popup tabs (window.open,
+ * target="_blank") and parent-page redirects (top.location) without requiring
+ * browser extensions — works on Smart TVs, mobile, and desktop.
+ * Intentionally omits `allow-popups`, `allow-popups-to-escape-sandbox`,
+ * `allow-top-navigation`, and `allow-top-navigation-by-user-activation`.
+ */
+export const EMBED_SANDBOX_FLAGS =
+  'allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock';
+
+/**
+ * Computes the `sandbox` attribute for an embed provider iframe, honoring the
+ * user's global `blockPopups` preference and per-provider exceptions.
+ */
+export function getEmbedSandboxAttr(
+  providerId,
+  { blockPopups = true, sandboxDisabledProviders = [] } = {}
+) {
+  if (!blockPopups) return undefined;
+  const provider = getProviderById(providerId);
+  if (!provider || provider.mode !== 'embed') return undefined;
+  if (Array.isArray(sandboxDisabledProviders) && sandboxDisabledProviders.includes(provider.id)) {
+    return undefined;
+  }
+  return EMBED_SANDBOX_FLAGS;
+}
+
 export function getProviderById(providerId) {
   return STREAM_PROVIDERS.find((p) => p.id === providerId) || null;
 }

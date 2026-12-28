@@ -266,6 +266,8 @@ const DEFAULT_PREFS = {
   playbackRate: 1,
   subtitleEnabled: false,
   subtitleLang: 'en',
+  blockPopups: true,
+  sandboxDisabledProviders: [],
 };
 
 export function getPlayerPreferences(storage = null, owner = activePlaybackOwner) {
@@ -274,6 +276,9 @@ export function getPlayerPreferences(storage = null, owner = activePlaybackOwner
   return {
     ...DEFAULT_PREFS,
     ...(saved && typeof saved === 'object' ? saved : {}),
+    sandboxDisabledProviders: Array.isArray(saved?.sandboxDisabledProviders)
+      ? saved.sandboxDisabledProviders.filter((id) => typeof id === 'string' && id.trim())
+      : [],
   };
 }
 
@@ -300,6 +305,18 @@ export function savePlayerPreferences(partial, storage = null, { owner = activeP
   }
   if ('subtitleLang' in partial && typeof partial.subtitleLang === 'string') {
     next.subtitleLang = partial.subtitleLang.trim() || 'en';
+  }
+  if ('blockPopups' in partial) {
+    next.blockPopups = Boolean(partial.blockPopups);
+  }
+  if ('sandboxDisabledProviders' in partial && Array.isArray(partial.sandboxDisabledProviders)) {
+    next.sandboxDisabledProviders = Array.from(
+      new Set(
+        partial.sandboxDisabledProviders
+          .filter((id) => typeof id === 'string' && /^[a-z0-9_-]{1,32}$/i.test(id.trim()))
+          .map((id) => id.trim().toLowerCase())
+      )
+    ).slice(0, 20);
   }
 
   writeJson(store, getPrefsKey(owner), next);

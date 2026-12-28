@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft, X, ChevronLeft, ChevronRight,
   ListVideo, Server, Check, Play, Film, RefreshCw, RotateCcw,
+  ShieldCheck, ShieldOff,
 } from 'lucide-react';
 import { AppContext } from '../App.jsx';
 import {
@@ -12,6 +13,7 @@ import {
 import {
   STREAM_PROVIDERS as PROVIDERS,
   getProviderById,
+  getEmbedSandboxAttr,
   parseProviderMessage,
   StreamErrorCode,
   createStreamError,
@@ -310,6 +312,15 @@ export default function VideoPlayer() {
 
   const currentProvider = useMemo(() => getProviderById(provider), [provider]);
   const isDirectStream = currentProvider?.mode === 'direct';
+  const blockPopupsGlobal = playerPrefs.blockPopups !== false && userSettings?.blockPopups !== false;
+  const embedSandboxAttr = useMemo(
+    () => getEmbedSandboxAttr(provider, {
+      blockPopups: blockPopupsGlobal,
+      sandboxDisabledProviders: playerPrefs.sandboxDisabledProviders || [],
+    }),
+    [provider, blockPopupsGlobal, playerPrefs.sandboxDisabledProviders]
+  );
+  const isPopupBlockerActive = Boolean(embedSandboxAttr);
   const useNovaPlayer = Boolean(
     resolvedSource && resolvedSource.mode === 'direct' && resolvedSource.providerId === provider && !loadingSource
   );
@@ -979,6 +990,34 @@ export default function VideoPlayer() {
     setPlayerPrefs(next);
   }, []);
 
+  const togglePopupBlockerForCurrentSource = useCallback(() => {
+    if (!currentProvider || currentProvider.mode !== 'embed') return;
+    const disabledList = Array.isArray(playerPrefs.sandboxDisabledProviders)
+      ? playerPrefs.sandboxDisabledProviders
+      : [];
+
+    if (isPopupBlockerActive) {
+      const nextDisabled = Array.from(new Set([...disabledList, currentProvider.id]));
+      const next = savePlayerPreferences({ sandboxDisabledProviders: nextDisabled });
+      setPlayerPrefs(next);
+      setEmbedLoaded(false);
+      setEmbedStalled(false);
+      setRetryNonce(n => n + 1);
+      showSwitchNotice(`Popup Blocker OFF for ${currentProvider.shortName}`);
+    } else {
+      const nextDisabled = disabledList.filter((id) => id !== currentProvider.id);
+      const next = savePlayerPreferences({
+        blockPopups: true,
+        sandboxDisabledProviders: nextDisabled,
+      });
+      setPlayerPrefs(next);
+      setEmbedLoaded(false);
+      setEmbedStalled(false);
+      setRetryNonce(n => n + 1);
+      showSwitchNotice(`Popup Blocker ON — new-tab ads blocked`);
+    }
+  }, [currentProvider, isPopupBlockerActive, playerPrefs.sandboxDisabledProviders, showSwitchNotice]);
+
   // ── Sync progress, ended, and season/episode from embed iframe postMessages (origin-validated) ──
   useEffect(() => {
     if (!currentProvider || currentProvider.mode !== 'embed') return;
@@ -1305,8 +1344,27 @@ export default function VideoPlayer() {
             </div>
           )}
 
-          {/* Source selector + quick Next Source switch */}
+          {/* Source selector + Popup Blocker + quick Next Source switch */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+            {!isDirectStream && (
+              <button
+                type="button"
+                aria-label={isPopupBlockerActive ? 'Popup blocker enabled — click to allow popups for this source' : 'Popup blocker disabled — click to block new-tab ads'}
+                aria-pressed={isPopupBlockerActive}
+                title={isPopupBlockerActive ? 'Popup Blocker ON (blocks new-tab ads). Click to disable if this source refuses sandbox.' : 'Popup Blocker OFF for this source. Click to block new-tab ads.'}
+                className="nova-player-btn nova-player-top-btn"
+                onClick={togglePopupBlockerForCurrentSource}
+                style={{
+                  background: isPopupBlockerActive ? 'rgba(70,211,105,0.16)' : 'rgba(255,255,255,0.08)',
+                  borderColor: isPopupBlockerActive ? 'rgba(70,211,105,0.42)' : 'rgba(255,255,255,0.1)',
+                  color: isPopupBlockerActive ? '#7cf09a' : 'rgba(255,255,255,0.72)',
+                }}
+              >
+                {isPopupBlockerActive ? <ShieldCheck size={15} /> : <ShieldOff size={15} />}
+                <span className="nova-hide-sm">{isPopupBlockerActive ? 'No Popups' : 'Popups'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               aria-label="Try next source"
@@ -1429,6 +1487,31 @@ export default function VideoPlayer() {
                       </button>
                     );
                   })}
+                  {!isDirectStream && (
+                    <div
+                      style={{
+                        marginTop: 6,
+                        paddingTop: 6,
+                        borderTop: '1px solid rgba(255,255,255,0.08)',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={isPopupBlockerActive}
+                        className="nova-player-menu-item"
+                        onClick={togglePopupBlockerForCurrentSource}
+                      >
+                        <span style={{ width: 16, display: 'inline-flex', justifyContent: 'center', color: isPopupBlockerActive ? '#46d369' : THEME.textMuted }}>
+                          {isPopupBlockerActive ? <ShieldCheck size={14} /> : <ShieldOff size={14} />}
+                        </span>
+                        <span style={{ flex: 1 }}>Block New-Tab Ads</span>
+                        <span style={{ fontSize: 10, fontWeight: 600, color: isPopupBlockerActive ? '#46d369' : THEME.textMuted }}>
+                          {isPopupBlockerActive ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -1846,7 +1929,7 @@ export default function VideoPlayer() {
     return (
       <AnimatePresence mode="wait">
         <motion.div
-          key={`${embedUrl}-${retryNonce}`}
+          key={`${embedUrl}-${embedSandboxAttr ? 'sb1' : 'sb0'}-${retryNonce}`}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -1925,10 +2008,21 @@ export default function VideoPlayer() {
               >
                 Retry
               </button>
+              {isPopupBlockerActive && (
+                <button
+                  type="button"
+                  className="nova-player-btn nova-player-top-btn"
+                  onClick={togglePopupBlockerForCurrentSource}
+                  style={{ height: 32, padding: '0 10px', fontSize: 12 }}
+                >
+                  Allow Popups (This Source)
+                </button>
+              )}
             </div>
           )}
           <iframe
             src={embedUrl}
+            sandbox={embedSandboxAttr}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
             allow="autoplay; fullscreen *; encrypted-media; picture-in-picture"
             allowFullScreen

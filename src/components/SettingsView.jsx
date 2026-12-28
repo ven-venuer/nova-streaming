@@ -1,7 +1,8 @@
 import React, { useContext, useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
-import { Monitor, Volume2, Globe, Bell, Shield, Palette, Save } from 'lucide-react';
+import { Monitor, Volume2, Globe, Bell, Shield, ShieldCheck, Palette, Save } from 'lucide-react';
 import { AppContext } from '../App.jsx';
+import { getPlayerPreferences, savePlayerPreferences } from '../streaming/playbackState.js';
 
 const Toggle = ({ value, onChange, label }) => (
   <button
@@ -49,6 +50,7 @@ function defaults() {
   return {
     autoplay: true,
     autoNextEpisode: true,
+    blockPopups: true,
     quality: 'auto',
     volume: 80,
     language: 'en',
@@ -80,6 +82,12 @@ export default function SettingsView() {
     setUserSettings(next);
     if (key === 'accentColor') {
       applyAccentColor(val);
+    }
+    if (key === 'blockPopups') {
+      savePlayerPreferences({
+        blockPopups: Boolean(val),
+        ...(val ? { sandboxDisabledProviders: [] } : {}),
+      });
     }
   };
 
@@ -114,6 +122,17 @@ export default function SettingsView() {
           </SettingRow>
           <SettingRow icon={<Monitor size={18} />} label="Auto Next Episode" description="Automatically play the next episode when one ends">
             <Toggle label="Auto Next Episode" value={settings.autoNextEpisode} onChange={v => update('autoNextEpisode', v)} />
+          </SettingRow>
+          <SettingRow
+            icon={<ShieldCheck size={18} />}
+            label="Block New-Tab Popups"
+            description="Stops embed players from auto-opening ad tabs or hijacking your screen (recommended for Smart TVs & mobile)"
+          >
+            <Toggle
+              label="Block New-Tab Popups"
+              value={settings.blockPopups !== false && getPlayerPreferences().blockPopups !== false}
+              onChange={v => update('blockPopups', v)}
+            />
           </SettingRow>
           <SettingRow icon={<Monitor size={18} />} label="Preferred Quality" description="Choose your default streaming quality">
             <select aria-label="Preferred Quality" value={settings.quality} onChange={e => update('quality', e.target.value)} style={selectStyle}>

@@ -13,6 +13,8 @@ import {
 
 import {
   STREAM_PROVIDERS,
+  EMBED_SANDBOX_FLAGS,
+  getEmbedSandboxAttr,
   buildProviderEmbedUrl,
   checkVidlyAvailability,
   resolveDirectSource,
@@ -338,6 +340,28 @@ describe('Provider URL building and provider-specific compatibility', () => {
 
     // Rejects IMDb ID on Vidbolt movie/tv
     assert.equal(buildProviderEmbedUrl('vidbolt', { id: 'tt0944947', type: 'tv', season: 1, episode: 1 }), null);
+  });
+
+  it('builds sandbox attribute that blocks popups and top-navigation by default, with per-provider override', () => {
+    assert.ok(!EMBED_SANDBOX_FLAGS.includes('allow-popups'));
+    assert.ok(!EMBED_SANDBOX_FLAGS.includes('allow-top-navigation'));
+    assert.ok(EMBED_SANDBOX_FLAGS.includes('allow-scripts'));
+    assert.ok(EMBED_SANDBOX_FLAGS.includes('allow-same-origin'));
+
+    assert.equal(getEmbedSandboxAttr('cinesrc'), EMBED_SANDBOX_FLAGS);
+    assert.equal(getEmbedSandboxAttr('vidnest', { blockPopups: true }), EMBED_SANDBOX_FLAGS);
+    assert.equal(getEmbedSandboxAttr('vidnest', { blockPopups: false }), undefined);
+    assert.equal(
+      getEmbedSandboxAttr('vidlink', { blockPopups: true, sandboxDisabledProviders: ['vidlink'] }),
+      undefined
+    );
+    // Other providers remain protected even when one provider is exempted
+    assert.equal(
+      getEmbedSandboxAttr('cinesrc', { blockPopups: true, sandboxDisabledProviders: ['vidlink'] }),
+      EMBED_SANDBOX_FLAGS
+    );
+    // Direct providers do not use iframe sandbox
+    assert.equal(getEmbedSandboxAttr('nova_native'), undefined);
   });
 
   it('returns null instead of silently falling back when given a direct or unknown provider', () => {

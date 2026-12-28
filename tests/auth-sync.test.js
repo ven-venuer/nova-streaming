@@ -272,7 +272,13 @@ describe('Persistent session tokens and full cross-device account sync API', () 
           'movie:550': { currentTime: 100, duration: 8340, progress: 1.2, updatedAt: 4000 }, // stale -> must NOT overwrite 420 @ 5000!
           'tv:1399:s2:e4': { currentTime: 1450, duration: 3300, progress: 43.9, providerId: 'vidnest', updatedAt: 9500 },
         },
-        playerPrefs: { preferredProvider: 'vidlink', volume: 0.75, muted: false },
+        playerPrefs: {
+          preferredProvider: 'vidlink',
+          volume: 0.75,
+          muted: false,
+          blockPopups: true,
+          sandboxDisabledProviders: ['vidlink'],
+        },
         reactions: { 550: 'like', 1399: 'like' },
         recentSearches: ['game of thrones', 'fight club'],
       }),
@@ -294,6 +300,8 @@ describe('Persistent session tokens and full cross-device account sync API', () 
     assert.equal(loginBody.data.playbackPositions['movie:550'].currentTime, 420); // preserved newer timestamp!
     assert.equal(loginBody.data.playbackPositions['tv:1399:s2:e4'].currentTime, 1450);
     assert.equal(loginBody.data.playerPrefs.preferredProvider, 'vidlink');
+    assert.equal(loginBody.data.playerPrefs.blockPopups, true);
+    assert.deepEqual(loginBody.data.playerPrefs.sandboxDisabledProviders, ['vidlink']);
     assert.equal(loginBody.data.reactions['1399'], 'like');
 
     // 5. Logout clears cookie

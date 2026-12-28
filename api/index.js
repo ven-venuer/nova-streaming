@@ -291,6 +291,16 @@ function sanitizePlayerPrefs(input) {
   if ('subtitleLang' in input && typeof input.subtitleLang === 'string') {
     out.subtitleLang = input.subtitleLang.trim().slice(0, 16) || 'en';
   }
+  if ('blockPopups' in input) out.blockPopups = Boolean(input.blockPopups);
+  if (Array.isArray(input.sandboxDisabledProviders)) {
+    out.sandboxDisabledProviders = Array.from(
+      new Set(
+        input.sandboxDisabledProviders
+          .filter((id) => typeof id === 'string' && /^[a-z0-9_-]{1,32}$/i.test(id.trim()))
+          .map((id) => id.trim().toLowerCase())
+      )
+    ).slice(0, 20);
+  }
   return out;
 }
 
