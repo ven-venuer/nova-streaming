@@ -33,6 +33,7 @@ export default function SearchOverlay() {
     catalog,
     setSelectedTitle,
     playTitle,
+    playDirectStream,
     myList,
     toggleMyList,
     userSettings,
@@ -62,6 +63,7 @@ export default function SearchOverlay() {
 
   const includeAdult = Boolean(userSettings?.matureContent);
   const trimmed = query.trim();
+  const isDirectStreamUrl = /^https:\/\/[^\s]+$/i.test(trimmed);
 
   // Focus input on open, reset transient search state on close
   useEffect(() => {
@@ -92,7 +94,7 @@ export default function SearchOverlay() {
     if (!searchOpen) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
 
-    if (trimmed.length < 2) {
+    if (trimmed.length < 2 || isDirectStreamUrl) {
       requestIdRef.current += 1;
       setResults([]);
       setLoading(false);
@@ -231,6 +233,11 @@ export default function SearchOverlay() {
         closeOverlay();
         return;
       }
+      if (e.key === 'Enter' && isDirectStreamUrl && playDirectStream) {
+        e.preventDefault();
+        playDirectStream(trimmed, 'Direct Stream');
+        return;
+      }
       if (filteredResults.length === 0) return;
 
       if (e.key === 'ArrowDown') {
@@ -255,7 +262,7 @@ export default function SearchOverlay() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [searchOpen, filteredResults, activeIdx, closeOverlay, handlePlayItem, handleSelectItem]);
+  }, [searchOpen, filteredResults, activeIdx, closeOverlay, handlePlayItem, handleSelectItem, isDirectStreamUrl, trimmed, playDirectStream]);
 
   const isZeroQuery = trimmed.length < 2;
   const showFilterChips = !isZeroQuery && results.length > 0;
@@ -349,8 +356,45 @@ export default function SearchOverlay() {
 
             {/* Modal Body */}
             <div className="search-modal-body">
+              {/* Direct Stream URL Play Card */}
+              {isDirectStreamUrl && playDirectStream && (
+                <div style={{ padding: '14px 16px' }}>
+                  <button
+                    type="button"
+                    className="search-result-row"
+                    data-active="true"
+                    onClick={() => playDirectStream(trimmed, 'Direct Stream')}
+                    style={{ width: '100%', textAlign: 'left' }}
+                  >
+                    <div
+                      className="search-result-poster"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        background: 'var(--accent-soft)',
+                        color: 'var(--accent-primary)',
+                      }}
+                    >
+                      <Play size={22} fill="currentColor" />
+                    </div>
+                    <div className="search-result-info">
+                      <div style={{ fontWeight: 600, fontSize: 15, color: '#fff' }}>
+                        Play Direct Stream in NOVA Player
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 460 }}>
+                        {trimmed}
+                      </div>
+                      <div style={{ fontSize: 11, color: '#46d369', marginTop: 4 }}>
+                        HLS / MP4 Proxy · Ad-Free · Press Enter to play
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              )}
+
               {/* Zero-Query Discovery State */}
-              {isZeroQuery && (
+              {!isDirectStreamUrl && isZeroQuery && (
                 <>
                   {recentSearches.length > 0 && (
                     <section aria-label="Recent searches" style={{ marginBottom: 20 }}>

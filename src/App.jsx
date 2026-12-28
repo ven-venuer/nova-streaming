@@ -17,7 +17,7 @@ import {
   fetchGenreMovies, fetchMovieDetails, fetchTVDetails, fetchFilipinoMedia,
   fetchKDrama, fetchAnime,
 } from './tmdb.js';
-import { parsePlaybackDeepLink } from './streaming/urlValidator.js';
+import { parsePlaybackDeepLink, parseAndValidateUrl } from './streaming/urlValidator.js';
 import { DEFAULT_EMBED_PROVIDER_ID } from './streaming/providers.js';
 import {
   setPlaybackOwner,
@@ -847,6 +847,27 @@ export default function App() {
     addToHistory(item, s, e);
   }, [addToHistory]);
 
+  // Play any direct HLS/MP4 stream URL in NovaPlayer via the CORS-safe /api/hls-proxy endpoint
+  const playDirectStream = useCallback((rawUrl, title = 'Direct Stream') => {
+    const check = parseAndValidateUrl(rawUrl);
+    if (!check.valid || !check.url) return false;
+    const proxiedUrl = `/api/hls-proxy?url=${encodeURIComponent(check.url)}`;
+    const directItem = {
+      id: 99999901,
+      tmdbId: 99999901,
+      type: 'movie',
+      title: (typeof title === 'string' && title.trim()) ? title.trim() : 'Direct Stream',
+      streamUrl: proxiedUrl,
+      sources: [{ url: proxiedUrl, mimeType: 'application/vnd.apple.mpegurl' }],
+    };
+    setSelectedTitle(null);
+    setSearchOpen(false);
+    setPlayerTitle(directItem);
+    setPlayerSeason(1);
+    setPlayerEpisode(1);
+    return true;
+  }, []);
+
   // Collect all unique catalog titles
   const allTitles = useMemo(() => {
     const map = new Map();
@@ -1009,8 +1030,16 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // ── Deep linking on mount (?play=... or ?title=...) ──
+  // ── Deep linking on mount (?stream=..., ?play=..., or ?title=...) ──
   useEffect(() => {
+    const initialParams = new URLSearchParams(window.location.search);
+    const directStreamParam = initialParams.get('stream');
+    if (directStreamParam) {
+      const titleParam = initialParams.get('title') || 'Direct Stream';
+      playDirectStream(directStreamParam, titleParam);
+      return;
+    }
+
     const deepLink = parsePlaybackDeepLink(window.location.search);
     if (deepLink) {
       async function loadDirectPlayLink() {
@@ -1088,7 +1117,7 @@ export default function App() {
     playerTitle, setPlayerTitle,
     playerSeason, setPlayerSeason,
     playerEpisode, setPlayerEpisode,
-    playTitle,
+    playTitle, playDirectStream,
     searchOpen, setSearchOpen,
     myListTab, setMyListTab,
     myList, myListSet, myListItems, myListMeta, toggleMyList,
@@ -1104,7 +1133,7 @@ export default function App() {
     applyAccentColor,
   }), [
     currentView, selectedTitle, playerTitle, playerSeason, playerEpisode,
-    playTitle, searchOpen, myListTab, myList, myListSet, myListItems, myListMeta, toggleMyList,
+    playTitle, playDirectStream, searchOpen, myListTab, myList, myListSet, myListItems, myListMeta, toggleMyList,
     watchHistory, addToHistory, removeFromHistory, clearHistory,
     reactions, toggleReaction,
     recentSearches, addRecentSearch, removeRecentSearch, clearRecentSearches,

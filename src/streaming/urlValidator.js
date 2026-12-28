@@ -208,7 +208,12 @@ export function detectStreamFormat(rawUrl, mimeType = '') {
   }
 
   for (const text of candidates) {
-    if (/\.m3u8(\?|$|#|&|\/)/.test(text) || text.includes('format=hls') || text.includes('type=hls')) {
+    if (
+      /\.m3u8(\?|$|#|&|\/)/.test(text) ||
+      text.includes('format=hls') ||
+      text.includes('type=hls') ||
+      text.includes('/api/hls-proxy')
+    ) {
       return 'hls';
     }
     if (/\.mpd(\?|$|#|&|\/)/.test(text) || text.includes('format=dash')) {

@@ -30,6 +30,10 @@ import {
   savePlaybackPosition,
   getPlaybackPosition,
   clearPlaybackPosition,
+  getAllWatchedEpisodes,
+  markEpisodeWatched,
+  clearEpisodeWatched,
+  isEpisodeWatched,
   savePlayerPreferences,
   getPlayerPreferences,
 } from '../src/streaming/playbackState.js';
@@ -589,6 +593,47 @@ describe('Playback state preservation across source switches and episodes', () =
     assert.equal(prefs.playbackRate, 1.5);
     assert.equal(prefs.preferredProvider, 'vidnest');
   });
+
+  it('persists valid subtitle size preferences and ignores invalid values', () => {
+    const storage = createMemoryStorage();
+    assert.equal(getPlayerPreferences(storage).subtitleSize, 'medium');
+    savePlayerPreferences({ subtitleSize: 'large' }, storage);
+    assert.equal(getPlayerPreferences(storage).subtitleSize, 'large');
+    savePlayerPreferences({ subtitleSize: 'huge' }, storage);
+    assert.equal(getPlayerPreferences(storage).subtitleSize, 'large');
+    savePlayerPreferences({ subtitleSize: 'small' }, storage);
+    assert.equal(getPlayerPreferences(storage).subtitleSize, 'small');
+  });
+
+  it('marks TV episodes watched on completion and supports manual watched toggles', () => {
+    const storage = createMemoryStorage();
+
+    // Completing an episode via >=95% progress marks it watched
+    savePlaybackPosition(
+      { mediaId: 1399, type: 'tv', season: 1, episode: 1, currentTime: 2950, duration: 3000, providerId: 'nova_native' },
+      storage
+    );
+    assert.equal(isEpisodeWatched({ mediaId: 1399, season: 1, episode: 1 }, storage), true);
+    assert.equal(isEpisodeWatched({ mediaId: 1399, season: 1, episode: 2 }, storage), false);
+    assert.deepEqual(Object.keys(getAllWatchedEpisodes(storage)), ['tv:1399:s1:e1']);
+
+    // Explicit mark / clear
+    assert.equal(markEpisodeWatched({ mediaId: 1399, season: 1, episode: 2 }, storage), 'tv:1399:s1:e2');
+    assert.equal(isEpisodeWatched({ mediaId: 1399, season: 1, episode: 2 }, storage), true);
+    assert.equal(markEpisodeWatched({ mediaId: 1399, season: null, episode: 2 }, storage), null);
+    assert.equal(markEpisodeWatched({ mediaId: 'bad id', season: 1, episode: 2 }, storage), null);
+
+    clearEpisodeWatched({ mediaId: 1399, season: 1, episode: 1 }, storage);
+    assert.equal(isEpisodeWatched({ mediaId: 1399, season: 1, episode: 1 }, storage), false);
+    assert.equal(isEpisodeWatched({ mediaId: 1399, season: 1, episode: 2 }, storage), true);
+
+    // Movies never enter the watched-episode map
+    savePlaybackPosition(
+      { mediaId: 550, type: 'movie', currentTime: 5000, duration: 5000, providerId: 'nova_native' },
+      storage
+    );
+    assert.equal(getAllWatchedEpisodes(storage)['movie:550'], undefined);
+  });
 });
 
 // ── 5. Episode Transitions & Embed PostMessage Parsing ──
@@ -845,7 +890,16 @@ describe('Embed postMessage parsing and episode continuity', () => {
 describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
   let server;
   let baseUrl;
+  let resolverServer;
   const origCatalog = process.env.AUTHORIZED_STREAM_CATALOG_JSON;
+  const origResolver = process.env.NOVA_HLS_RESOLVER_URL;
+
+  async function startResolver(handler) {
+    resolverServer = http.createServer(handler);
+    await new Promise((resolve) => resolverServer.listen(0, '127.0.0.1', resolve));
+    const { port } = resolverServer.address();
+    process.env.NOVA_HLS_RESOLVER_URL = `http://127.0.0.1:${port}`;
+  }
 
   beforeEach(async () => {
     const { default: app } = await import('../api/index.js');
@@ -858,6 +912,12 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
   afterEach(async () => {
     if (origCatalog === undefined) delete process.env.AUTHORIZED_STREAM_CATALOG_JSON;
     else process.env.AUTHORIZED_STREAM_CATALOG_JSON = origCatalog;
+    if (origResolver === undefined) delete process.env.NOVA_HLS_RESOLVER_URL;
+    else process.env.NOVA_HLS_RESOLVER_URL = origResolver;
+    if (resolverServer) {
+      await new Promise((resolve) => resolverServer.close(resolve));
+      resolverServer = null;
+    }
     if (server) {
       await new Promise((resolve) => server.close(resolve));
       server = null;
@@ -911,5 +971,113 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     assert.equal(healthBody.status, 'ok');
     assert.equal(healthBody.authorizedDirectConfigured, true);
     assert.equal(healthBody.catalogEntries, 2);
+
+    // /api/hls-proxy rejects non-HTTPS & private SSRF hosts
+    const badProxyRes = await fetch(`${baseUrl}/api/hls-proxy?url=${encodeURIComponent('http://127.0.0.1:3001/api/health')}`);
+    assert.equal(badProxyRes.status, 400);
+    const badPrivateRes = await fetch(`${baseUrl}/api/hls-proxy?url=${encodeURIComponent('https://169.254.169.254/latest/meta-data')}`);
+    assert.equal(badPrivateRes.status, 400);
+
+    // rewriteHlsPlaylist rewrites EXT-X-MEDIA, EXT-X-MAP, EXT-X-KEY, and segment lines
+    const { rewriteHlsPlaylist } = await import('../api/index.js');
+    const sample = [
+      '#EXTM3U',
+      '#EXT-X-VERSION:7',
+      '#EXT-X-MAP:URI="init.mp4"',
+      '#EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example.com/key/0"',
+      '#EXTINF:6.0,',
+      'https://cdn.example.com/seg1.png',
+    ].join('\n');
+    const rewritten = rewriteHlsPlaylist(sample, 'https://cdn.example.com/p/playlist');
+    assert.ok(rewritten.includes('URI="/api/hls-proxy?url=https%3A%2F%2Fcdn.example.com%2Fp%2Finit.mp4"'));
+    assert.ok(rewritten.includes('URI="/api/hls-proxy?url=https%3A%2F%2Fcdn.example.com%2Fkey%2F0"'));
+    assert.ok(rewritten.includes('/api/hls-proxy?url=https%3A%2F%2Fcdn.example.com%2Fseg1.png'));
+  });
+
+  it('extracts ad-free HLS via the configured resolver and caches the result', async () => {
+    const calls = [];
+    await startResolver((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      calls.push(u);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, manifestUrl: 'https://cdn.example.com/hls/extracted-master.m3u8' }));
+    });
+
+    const res = await fetch(`${baseUrl}/api/stream-source?tmdbId=991001&type=movie`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.provider, 'nova_native');
+    assert.equal(body.authorized, false);
+    assert.equal(body.resolvedBy, 'hls-extraction');
+    assert.equal(body.format, 'hls');
+    assert.equal(body.mimeType, 'application/vnd.apple.mpegurl');
+    assert.equal(
+      body.url,
+      `/api/hls-proxy?url=${encodeURIComponent('https://cdn.example.com/hls/extracted-master.m3u8')}`
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].pathname, '/api/hls');
+    assert.ok(calls[0].searchParams.get('url').includes('cinesrc.st'));
+    assert.equal(calls[0].searchParams.get('timeout'), '12000');
+
+    // Cached: second request does not hit the resolver again
+    const res2 = await fetch(`${baseUrl}/api/stream-source?tmdbId=991001&type=movie`);
+    assert.equal(res2.status, 200);
+    assert.equal((await res2.json()).resolvedBy, 'hls-extraction');
+    assert.equal(calls.length, 1);
+
+    // TV episodes resolve through the same extractor with their own cache key
+    const tvRes = await fetch(`${baseUrl}/api/stream-source?tmdbId=991001&type=tv&season=2&episode=5`);
+    assert.equal(tvRes.status, 200);
+    const tvBody = await tvRes.json();
+    assert.equal(tvBody.provider, 'nova_native');
+    assert.equal(tvBody.resolvedBy, 'hls-extraction');
+    assert.equal(calls.length, 2);
+  });
+
+  it('falls back from Cinesrc to Vidnest when the first extraction fails', async () => {
+    const calls = [];
+    await startResolver((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      calls.push(u);
+      const embed = u.searchParams.get('url') || '';
+      if (embed.includes('cinesrc.st')) {
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, manifestUrl: 'https://cdn.example.com/hls/vidnest-master.m3u8' }));
+    });
+
+    const res = await fetch(`${baseUrl}/api/stream-source?tmdbId=991002&type=movie`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.provider, 'nova_native');
+    assert.equal(body.resolvedBy, 'hls-extraction');
+    assert.equal(
+      body.url,
+      `/api/hls-proxy?url=${encodeURIComponent('https://cdn.example.com/hls/vidnest-master.m3u8')}`
+    );
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].searchParams.get('url').includes('cinesrc.st'));
+    assert.ok(calls[1].searchParams.get('url').includes('vidnest.fun'));
+  });
+
+  it('returns structured 404 when every extraction candidate fails', async () => {
+    const calls = [];
+    await startResolver((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      calls.push(u);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false }));
+    });
+
+    const res = await fetch(`${baseUrl}/api/stream-source?tmdbId=991003&type=movie`);
+    assert.equal(res.status, 404);
+    const body = await res.json();
+    assert.equal(body.success, false);
+    assert.equal(body.code, 'NO_AUTHORIZED_SOURCE');
+    assert.equal(calls.length, 2);
   });
 });

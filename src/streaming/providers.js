@@ -211,7 +211,7 @@ export const STREAM_PROVIDERS = [
     mode: 'direct',
     authorized: true,
     priority: 90,
-    timeoutMs: 10000,
+    timeoutMs: 35000,
     origins: [],
     capabilities: {
       movies: true,

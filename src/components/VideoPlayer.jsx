@@ -30,6 +30,10 @@ import {
   getPlaybackPosition,
   savePlaybackPosition,
   clearPlaybackPosition,
+  getAllPlaybackPositions,
+  getAllWatchedEpisodes,
+  markEpisodeWatched,
+  subscribePlaybackState,
   getPlayerPreferences,
   savePlayerPreferences,
 } from '../streaming/playbackState.js';
@@ -45,7 +49,76 @@ const THEME = {
   textMuted: 'rgba(255,255,255,0.45)',
 };
 
+function formatClock(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 const PLAYER_STYLES = `
+  .nova-native-video::cue {
+    color: transparent !important;
+    background-color: transparent !important;
+    text-shadow: none !important;
+  }
+  .nova-native-video.nova-cues-native::cue {
+    color: #ffffff !important;
+    background-color: rgba(8, 8, 16, 0.74) !important;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95) !important;
+    font-family: 'DM Sans', system-ui, sans-serif !important;
+    font-weight: 600 !important;
+  }
+  .nova-native-video:not(.nova-cues-native)::-webkit-media-text-track-container {
+    display: none !important;
+  }
+  @keyframes nova-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.55; transform: scale(0.94); }
+  }
+  @keyframes nova-shimmer {
+    0% { background-position: -220% 0; }
+    100% { background-position: 220% 0; }
+  }
+  .nova-resolver-text {
+    background: linear-gradient(90deg, rgba(255,255,255,0.42) 0%, rgba(255,255,255,0.95) 50%, rgba(255,255,255,0.42) 100%);
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: nova-shimmer 1.9s linear infinite;
+  }
+  .nova-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    background: rgba(70,211,105,0.14);
+    color: #7cf09a;
+    border: 1px solid rgba(70,211,105,0.32);
+    flex-shrink: 0;
+  }
+  .nova-ep-progress-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 4px;
+    background: rgba(255,255,255,0.16);
+  }
+  .nova-ep-progress-fill {
+    height: 100%;
+    background: var(--accent-primary, #e50914);
+    border-radius: 0 2px 2px 0;
+  }
   .nova-player-btn {
     transition: background-color 0.16s ease, transform 0.14s ease, border-color 0.16s ease, opacity 0.16s ease;
     outline: none;
@@ -307,6 +380,13 @@ export default function VideoPlayer() {
   const [seasonEpisodesMap, setSeasonEpisodesMap] = useState({});
   const [loadingSeasonNum, setLoadingSeasonNum] = useState(null);
 
+  // Saved progress snapshot for episode cards & series progress indicators
+  const [progressSnapshot, setProgressSnapshot] = useState(() => ({
+    positions: getAllPlaybackPositions(),
+    watched: getAllWatchedEpisodes(),
+  }));
+  const showEpisodesRef = useRef(false);
+
   // Overlay & drawer UI state
   const [showTopBar, setShowTopBar] = useState(true);
   const [novaControlsVisible, setNovaControlsVisible] = useState(true);
@@ -314,6 +394,28 @@ export default function VideoPlayer() {
   const [drawerSeason, setDrawerSeason] = useState(1);
   const [showSources, setShowSources] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  showEpisodesRef.current = showEpisodes;
+
+  const refreshProgressSnapshot = useCallback(() => {
+    setProgressSnapshot({
+      positions: getAllPlaybackPositions(),
+      watched: getAllWatchedEpisodes(),
+    });
+  }, []);
+
+  // Keep episode progress indicators fresh (live while drawer is open)
+  useEffect(() => {
+    const unsubscribe = subscribePlaybackState((event) => {
+      if (!event || event.kind === 'prefs_saved') return;
+      if (event.kind === 'position_saved' && !showEpisodesRef.current) return;
+      refreshProgressSnapshot();
+    });
+    return unsubscribe;
+  }, [refreshProgressSnapshot]);
+
+  useEffect(() => {
+    refreshProgressSnapshot();
+  }, [mediaId, currentSeason, currentEpisode, showEpisodes, drawerSeason, refreshProgressSnapshot]);
 
   // Embed Click Shield & Remote Control state (blocks click-activated popup ads without `sandbox`)
   const [clickShieldActive, setClickShieldActive] = useState(false);
@@ -661,6 +763,43 @@ export default function VideoPlayer() {
     if (activeEpisodes.some(ep => ep.num < currentEpisode)) return true;
     return currentSeasonIdx > 0;
   }, [isTv, activeEpisodes, currentEpisode, currentSeasonIdx]);
+
+  // Per-episode and whole-series progress (positions + completed episode markers)
+  const seriesProgress = useMemo(() => {
+    const empty = { perEpisode: {}, watchedCount: 0, totalCount: 0, percent: 0 };
+    if (!isTv || !mediaId) return empty;
+    const prefix = `tv:${mediaId}:`;
+    const perEpisode = {};
+    for (const [key, entry] of Object.entries(progressSnapshot.positions)) {
+      if (!key.startsWith(prefix)) continue;
+      const parsed = /^tv:[^:]+:s(\d+):e(\d+)$/.exec(key);
+      if (!parsed) continue;
+      perEpisode[`${Number(parsed[1])}:${Number(parsed[2])}`] = {
+        progress: Number(entry.progress) || 0,
+        currentTime: Number(entry.currentTime) || 0,
+        duration: Number(entry.duration) || 0,
+        watched: false,
+      };
+    }
+    let watchedCount = 0;
+    for (const key of Object.keys(progressSnapshot.watched)) {
+      if (!key.startsWith(prefix)) continue;
+      const parsed = /^tv:[^:]+:s(\d+):e(\d+)$/.exec(key);
+      if (!parsed) continue;
+      const id = `${Number(parsed[1])}:${Number(parsed[2])}`;
+      perEpisode[id] = { ...(perEpisode[id] || {}), watched: true };
+      watchedCount += 1;
+    }
+    const totalCount = seasonsList.reduce((sum, s) => sum + Math.max(0, Number(s.episode_count) || 0), 0);
+    let weighted = watchedCount;
+    for (const item of Object.values(perEpisode)) {
+      if (!item.watched && item.progress > 0 && item.progress < 95) {
+        weighted += item.progress / 100;
+      }
+    }
+    const percent = totalCount > 0 ? Math.max(0, Math.min(100, Math.round((weighted / totalCount) * 100))) : 0;
+    return { perEpisode, watchedCount, totalCount, percent };
+  }, [isTv, mediaId, progressSnapshot, seasonsList]);
 
   const goToEpisode = useCallback((season, episode) => {
     if (!isTv) return;
@@ -1050,13 +1189,17 @@ export default function VideoPlayer() {
         season: isTv ? currentSeason : null,
         episode: isTv ? currentEpisode : null,
       });
+      if (isTv) {
+        markEpisodeWatched({ mediaId, season: currentSeason, episode: currentEpisode });
+      }
     }
     liveTimeRef.current = { currentTime: 0, duration: 0 };
+    refreshProgressSnapshot();
     if (isTv && autoNextEnabled && nextEpisodeTarget) {
-      showSwitchNotice(`Playing next: S${nextEpisodeTarget.season} · E${nextEpisodeTarget.episode}`);
+      showSwitchNotice(`Playing next: S${nextEpisodeTarget.season} – E${nextEpisodeTarget.episode}`);
       goNext();
     }
-  }, [mediaId, isTv, currentSeason, currentEpisode, autoNextEnabled, nextEpisodeTarget, goNext, showSwitchNotice]);
+  }, [mediaId, isTv, currentSeason, currentEpisode, autoNextEnabled, nextEpisodeTarget, goNext, showSwitchNotice, refreshProgressSnapshot]);
 
   const handlePlaybackStateChange = useCallback((partial) => {
     const next = savePlayerPreferences(partial);
@@ -1347,8 +1490,9 @@ export default function VideoPlayer() {
     const epTitle = currentEpisodeMeta?.title && currentEpisodeMeta.title !== `Episode ${currentEpisode}`
       ? ` — ${currentEpisodeMeta.title}`
       : '';
-    return `S${currentSeason} · E${currentEpisode}${epTitle}`;
-  }, [isTv, item?.year, currentSeason, currentEpisode, currentEpisodeMeta]);
+    const seriesPct = seriesProgress.totalCount > 0 ? ` · ${seriesProgress.percent}% watched` : '';
+    return `S${currentSeason} · E${currentEpisode}${epTitle}${seriesPct}`;
+  }, [isTv, item?.year, currentSeason, currentEpisode, currentEpisodeMeta, seriesProgress.totalCount, seriesProgress.percent]);
 
   const shortProviderName = currentProvider?.shortName || (currentProvider?.name || provider).replace(/\s*\(.*?\)\s*/g, '').trim();
 
@@ -1446,19 +1590,26 @@ export default function VideoPlayer() {
 
           {/* Title & Episode */}
           <div style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
-            <div
-              style={{
-                fontSize: 15,
-                fontWeight: 600,
-                color: '#ffffff',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                lineHeight: 1.25,
-                textShadow: '0 1px 4px rgba(0,0,0,0.6)',
-              }}
-            >
-              {item.title}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+              <div
+                style={{
+                  fontSize: 15,
+                  fontWeight: 600,
+                  color: '#ffffff',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  lineHeight: 1.25,
+                  textShadow: '0 1px 4px rgba(0,0,0,0.6)',
+                }}
+              >
+                {item.title}
+              </div>
+              {isDirectStream && (
+                <span className="nova-badge nova-hide-xs" title="NOVA Native — ad-free direct stream">
+                  Ad-Free
+                </span>
+              )}
             </div>
             {subtitleLine && (
               <div
@@ -1826,7 +1977,7 @@ export default function VideoPlayer() {
                 borderBottom: '1px solid rgba(255,255,255,0.07)',
               }}
             >
-              <div style={{ minWidth: 0 }}>
+              <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ fontSize: 16, fontWeight: 700, color: '#fff' }}>Episodes</div>
                 <div
                   style={{
@@ -1840,6 +1991,51 @@ export default function VideoPlayer() {
                 >
                   {item.title}
                 </div>
+                {seriesProgress.totalCount > 0 && (
+                  <div style={{ marginTop: 9 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        fontSize: 11.5,
+                        color: THEME.textSec,
+                        marginBottom: 5,
+                      }}
+                    >
+                      <span>
+                        {seriesProgress.watchedCount} of {seriesProgress.totalCount} episodes watched
+                      </span>
+                      <span style={{ fontWeight: 700, color: '#fff', fontVariantNumeric: 'tabular-nums' }}>
+                        {seriesProgress.percent}%
+                      </span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-label="Series progress"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={seriesProgress.percent}
+                      style={{
+                        height: 4,
+                        borderRadius: 999,
+                        background: 'rgba(255,255,255,0.12)',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: `${seriesProgress.percent}%`,
+                          height: '100%',
+                          borderRadius: 999,
+                          background: THEME.primary,
+                          transition: 'width 0.3s ease',
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
               <button
                 type="button"
@@ -1914,6 +2110,10 @@ export default function VideoPlayer() {
               ) : (
                 drawerEpisodes.map((ep) => {
                   const isCurrent = drawerSeason === currentSeason && ep.num === currentEpisode;
+                  const epState = seriesProgress.perEpisode[`${drawerSeason}:${ep.num}`];
+                  const partial = epState && epState.progress > 0 && epState.progress < 95 ? epState : null;
+                  const isWatched = Boolean(epState?.watched) && !partial;
+                  const partialPct = partial ? Math.max(0, Math.min(100, partial.progress)) : 0;
                   return (
                     <button
                       key={`${drawerSeason}-${ep.num}`}
@@ -1943,7 +2143,7 @@ export default function VideoPlayer() {
                             src={ep.thumb}
                             alt={ep.title}
                             loading="lazy"
-                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', opacity: isWatched ? 0.55 : 1 }}
                           />
                         ) : (
                           <Film size={20} color="rgba(255,255,255,0.28)" />
@@ -1973,11 +2173,28 @@ export default function VideoPlayer() {
                               <Play size={13} fill="#fff" color="#fff" style={{ marginLeft: 1 }} />
                             </div>
                           )}
+                          {!isCurrent && isWatched && (
+                            <div
+                              aria-label="Watched"
+                              style={{
+                                width: 24,
+                                height: 24,
+                                borderRadius: '50%',
+                                background: 'rgba(70,211,105,0.92)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
+                              }}
+                            >
+                              <Check size={13} color="#fff" strokeWidth={3} />
+                            </div>
+                          )}
                         </div>
                         <span
                           style={{
                             position: 'absolute',
-                            bottom: 4,
+                            bottom: partial ? 7 : 4,
                             left: 5,
                             fontSize: 10.5,
                             fontWeight: 700,
@@ -1989,6 +2206,11 @@ export default function VideoPlayer() {
                         >
                           E{ep.num}
                         </span>
+                        {partial && (
+                          <div className="nova-ep-progress-track" aria-hidden="true">
+                            <div className="nova-ep-progress-fill" style={{ width: `${partialPct}%` }} />
+                          </div>
+                        )}
                       </div>
 
                       {/* Episode Info */}
@@ -2006,19 +2228,66 @@ export default function VideoPlayer() {
                           >
                             {ep.title}
                           </div>
-                          {ep.dur && ep.dur !== '—' && (
+                          {partial ? (
+                            <span
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 700,
+                                color: '#fff',
+                                background: 'rgba(229,9,20,0.22)',
+                                border: '1px solid rgba(229,9,20,0.45)',
+                                padding: '1px 6px',
+                                borderRadius: 999,
+                                flexShrink: 0,
+                                fontVariantNumeric: 'tabular-nums',
+                              }}
+                            >
+                              {Math.round(partialPct)}%
+                            </span>
+                          ) : isWatched ? (
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                                color: '#7cf09a',
+                                background: 'rgba(70,211,105,0.14)',
+                                border: '1px solid rgba(70,211,105,0.3)',
+                                padding: '1px 6px',
+                                borderRadius: 999,
+                                flexShrink: 0,
+                              }}
+                            >
+                              Watched
+                            </span>
+                          ) : ep.dur && ep.dur !== '—' ? (
                             <span style={{ fontSize: 11.5, color: THEME.textMuted, flexShrink: 0 }}>
                               {ep.dur}
                             </span>
-                          )}
+                          ) : null}
                         </div>
+
+                        {partial && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 3 }}>
+                            <span style={{ fontSize: 11.5, color: THEME.textSec, fontWeight: 600 }}>
+                              Resume from {formatClock(partial.currentTime)}
+                            </span>
+                            {ep.dur && ep.dur !== '—' && (
+                              <span style={{ fontSize: 11, color: THEME.textMuted }}>
+                                · {ep.dur}
+                              </span>
+                            )}
+                          </div>
+                        )}
 
                         {ep.desc && (
                           <div
                             style={{
                               fontSize: 12,
                               color: THEME.textSec,
-                              marginTop: 4,
+                              marginTop: partial ? 3 : 4,
                               lineHeight: 1.38,
                               display: '-webkit-box',
                               WebkitLineClamp: 2,
@@ -2112,9 +2381,40 @@ export default function VideoPlayer() {
             alignItems: 'center',
             justifyContent: 'center',
             flexDirection: 'column',
-            gap: 14,
+            gap: isDirectStream ? 12 : 14,
+            padding: 24,
           }}
         >
+          {isDirectStream && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 14px',
+                borderRadius: 999,
+                background: 'rgba(255,255,255,0.05)',
+                border: '1px solid rgba(255,255,255,0.1)',
+                fontSize: 11,
+                fontWeight: 700,
+                letterSpacing: 1.4,
+                textTransform: 'uppercase',
+                color: THEME.textSec,
+              }}
+            >
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: '50%',
+                  background: THEME.primary,
+                  boxShadow: `0 0 10px ${THEME.primary}`,
+                  animation: 'nova-pulse 1.4s ease-in-out infinite',
+                }}
+              />
+              NOVA Native
+            </div>
+          )}
           <motion.div
             animate={{ rotate: 360 }}
             transition={{ duration: 0.9, repeat: Infinity, ease: 'linear' }}
@@ -2126,9 +2426,21 @@ export default function VideoPlayer() {
               borderRadius: '50%',
             }}
           />
-          <div style={{ color: THEME.textSec, fontSize: 13 }}>
-            Connecting to {shortProviderName}...
-          </div>
+          {isDirectStream ? (
+            <>
+              <div className="nova-resolver-text" style={{ fontSize: 14, fontWeight: 600 }}>
+                Resolving clean stream
+              </div>
+              <div style={{ color: THEME.textMuted, fontSize: 12, textAlign: 'center', maxWidth: 320, lineHeight: 1.45 }}>
+                {item?.title}
+                {isTv ? ` · S${currentSeason} E${currentEpisode}` : ''} — extracting the ad-free source, this can take a few seconds.
+              </div>
+            </>
+          ) : (
+            <div style={{ color: THEME.textSec, fontSize: 13 }}>
+              Connecting to {shortProviderName}...
+            </div>
+          )}
         </motion.div>
       );
     }
@@ -2148,10 +2460,15 @@ export default function VideoPlayer() {
             mimeType={resolvedSource.mimeType || ''}
             format={resolvedSource.format || ''}
             autoPlay={autoPlayEnabled}
+            title={item?.title || ''}
+            subtitle={subtitleLine}
             initialTime={resumeTime}
             initialVolume={playerPrefs.volume}
             initialMuted={playerPrefs.muted}
             initialPlaybackRate={playerPrefs.playbackRate}
+            initialSubtitleSize={playerPrefs.subtitleSize || 'medium'}
+            initialSubtitlesEnabled={Boolean(playerPrefs.subtitleEnabled)}
+            preferredSubtitleLang={playerPrefs.subtitleLang || 'en'}
             isTv={isTv}
             subtitles={mergedSubtitles}
             hasNextEpisode={Boolean(nextEpisodeTarget)}

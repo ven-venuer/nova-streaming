@@ -4,6 +4,7 @@ import cors from 'cors';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { getDb } from './db.js';
+import { buildProviderEmbedUrl } from '../src/streaming/providers.js';
 
 const app = express();
 app.use(cors({ origin: true, credentials: true }));
@@ -290,6 +291,9 @@ function sanitizePlayerPrefs(input) {
   if ('subtitleEnabled' in input) out.subtitleEnabled = Boolean(input.subtitleEnabled);
   if ('subtitleLang' in input && typeof input.subtitleLang === 'string') {
     out.subtitleLang = input.subtitleLang.trim().slice(0, 16) || 'en';
+  }
+  if (['small', 'medium', 'large'].includes(input.subtitleSize)) {
+    out.subtitleSize = input.subtitleSize;
   }
   if ('blockPopups' in input) out.blockPopups = Boolean(input.blockPopups);
   if (Array.isArray(input.sandboxDisabledProviders)) {
@@ -828,6 +832,60 @@ function detectServerStreamFormat(url, mimeType = '') {
   return 'unknown';
 }
 
+const extractedStreamCache = new Map();
+const EXTRACTED_STREAM_TTL_MS = 10 * 60 * 1000;
+
+function getExtractionResolverUrl() {
+  const configured = validateServerStreamUrl(process.env.NOVA_HLS_RESOLVER_URL || '');
+  if (configured) return configured.replace(/\/+$/, '');
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production' || process.env.NODE_TEST_CONTEXT) {
+    return '';
+  }
+  return 'http://127.0.0.1:3456';
+}
+
+async function extractNativeStream({ id, mediaType, season, episode }) {
+  if (!/^\d{1,12}$/.test(id)) return null;
+  const resolver = getExtractionResolverUrl();
+  if (!resolver) return null;
+
+  const cacheKey = mediaType === 'tv' ? `tv:${id}:s${season}:e${episode}` : `movie:${id}`;
+  const cached = extractedStreamCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < EXTRACTED_STREAM_TTL_MS) {
+    return cached.manifestUrl;
+  }
+
+  const media = {
+    id,
+    type: mediaType,
+    season: mediaType === 'tv' ? season : undefined,
+    episode: mediaType === 'tv' ? episode : undefined,
+  };
+  const embedCandidates = [
+    buildProviderEmbedUrl('cinesrc', media, { autoPlay: true, muted: true }),
+    buildProviderEmbedUrl('vidnest', media),
+  ].filter(Boolean);
+
+  for (const embedUrl of embedCandidates) {
+    try {
+      const response = await fetch(
+        `${resolver}/api/hls?url=${encodeURIComponent(embedUrl)}&autoClick=true&timeout=12000`,
+        { signal: AbortSignal.timeout(15000) }
+      );
+      if (!response.ok) continue;
+      const data = await response.json();
+      const manifestUrl = validateServerStreamUrl(data?.manifestUrl);
+      if (!manifestUrl) continue;
+      extractedStreamCache.set(cacheKey, { manifestUrl, fetchedAt: Date.now() });
+      return manifestUrl;
+    } catch {
+      // Try the next provider
+    }
+  }
+
+  return null;
+}
+
 app.get('/api/stream-source', async (req, res) => {
   try {
     const { tmdbId, type, season, episode } = req.query;
@@ -903,6 +961,25 @@ app.get('/api/stream-source', async (req, res) => {
       });
     }
 
+    const extractedManifestUrl = await extractNativeStream({
+      id,
+      mediaType,
+      season: sNum,
+      episode: eNum,
+    });
+    if (extractedManifestUrl) {
+      return res.json({
+        success: true,
+        provider: 'nova_native',
+        authorized: false,
+        url: `/api/hls-proxy?url=${encodeURIComponent(extractedManifestUrl)}`,
+        format: 'hls',
+        mimeType: 'application/vnd.apple.mpegurl',
+        subtitles: [],
+        resolvedBy: 'hls-extraction',
+      });
+    }
+
     return res.status(404).json({
       success: false,
       code: 'NO_AUTHORIZED_SOURCE',
@@ -915,6 +992,154 @@ app.get('/api/stream-source', async (req, res) => {
       code: 'SERVER_ERROR',
       error: 'Failed to resolve stream source.',
     });
+  }
+});
+
+// ── HLS Playlist Rewriter & Stream Proxy (CORS-safe playback in NovaPlayer) ──
+function isBlockedProxyHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === 'localhost' || h === '::1' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) {
+    return true;
+  }
+  // Block private IPv4 ranges (SSRF protection)
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) {
+    return true;
+  }
+  const m172 = h.match(/^172\.(\d{1,3})\./);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) {
+    return true;
+  }
+  return false;
+}
+
+export function rewriteHlsPlaylist(playlistText, baseUrl, proxyPrefix = '/api/hls-proxy?url=') {
+  const resolveAndProxy = (rawUri) => {
+    const trimmed = String(rawUri || '').trim();
+    if (!trimmed) return trimmed;
+    try {
+      const abs = new URL(trimmed, baseUrl).href;
+      return `${proxyPrefix}${encodeURIComponent(abs)}`;
+    } catch {
+      return trimmed;
+    }
+  };
+
+  return String(playlistText || '')
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        // Rewrite URI="..." inside #EXT-X-MEDIA, #EXT-X-MAP, #EXT-X-KEY, #EXT-X-I-FRAME-STREAM-INF, etc.
+        return line.replace(/URI="([^"]+)"/g, (_match, uri) => `URI="${resolveAndProxy(uri)}"`);
+      }
+      return resolveAndProxy(trimmed);
+    })
+    .join('\n');
+}
+
+app.options('/api/hls-proxy', (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+  res.status(204).end();
+});
+
+app.get('/api/hls-proxy', async (req, res) => {
+  try {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      return res.status(400).json({ error: 'Missing url parameter.' });
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return res.status(400).json({ error: 'Invalid URL.' });
+    }
+
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || isBlockedProxyHost(parsed.hostname)) {
+      return res.status(400).json({ error: 'Disallowed upstream URL.' });
+    }
+
+    const upstreamHeaders = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      Accept: '*/*',
+    };
+    if (req.headers.range) {
+      upstreamHeaders.Range = req.headers.range;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let upstream;
+    try {
+      upstream = await fetch(parsed.href, {
+        headers: upstreamHeaders,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Content-Type');
+
+    if (!upstream.ok && upstream.status !== 206) {
+      return res.status(upstream.status).json({ error: `Upstream returned HTTP ${upstream.status}` });
+    }
+
+    const contentType = String(upstream.headers.get('content-type') || '').toLowerCase();
+    const finalUrl = upstream.url || parsed.href;
+
+    // Detect HLS playlists by MIME type or #EXTM3U header
+    const isLikelyPlaylist =
+      contentType.includes('mpegurl') ||
+      contentType.includes('x-mpegurl') ||
+      /\.m3u8(\?|$|#)/i.test(finalUrl);
+
+    if (isLikelyPlaylist) {
+      const text = await upstream.text();
+      if (text.trimStart().startsWith('#EXTM3U')) {
+        const rewritten = rewriteHlsPlaylist(text, finalUrl, '/api/hls-proxy?url=');
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(200).send(rewritten);
+      }
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'text/plain; charset=utf-8');
+      return res.status(upstream.status).send(text);
+    }
+
+    // Binary segments, AES-128 keys, init maps, VTT subtitles, MP4
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    // Fallback check in case an extensionless playlist had a generic content-type
+    if (buf.length < 512 * 1024 && buf.subarray(0, 7).toString('utf8') === '#EXTM3U') {
+      const rewritten = rewriteHlsPlaylist(buf.toString('utf8'), finalUrl, '/api/hls-proxy?url=');
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send(rewritten);
+    }
+
+    if (upstream.headers.get('content-type')) {
+      res.setHeader('Content-Type', upstream.headers.get('content-type'));
+    }
+    if (upstream.headers.get('content-range')) {
+      res.setHeader('Content-Range', upstream.headers.get('content-range'));
+    }
+    if (upstream.headers.get('accept-ranges')) {
+      res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges'));
+    }
+    res.setHeader('Content-Length', String(buf.length));
+    return res.status(upstream.status).send(buf);
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      return res.status(504).json({ error: 'Upstream stream timed out.' });
+    }
+    console.error('HLS proxy error:', err);
+    return res.status(502).json({ error: 'Failed to proxy stream.' });
   }
 });
 

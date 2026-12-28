@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HLS Manifest Inspector</title>
+    <style>
+      :root {
+        --bg: #0b0e14;
+        --panel: #131924;
+        --panel-border: #232d40;
+        --text: #e6edf7;
+        --muted: #8b9bb4;
+        --accent: #3b82f6;
+        --accent-hover: #2563eb;
+        --success: #22c55e;
+        --danger: #ef4444;
+        --warn: #f59e0b;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: radial-gradient(circle at top, #141c2c 0%, var(--bg) 55%);
+        color: var(--text);
+        font-family: var(--sans);
+        display: flex;
+        justify-content: center;
+        padding: 32px 16px 64px;
+      }
+
+      .container {
+        width: 100%;
+        max-width: 780px;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+
+      header h1 {
+        margin: 0 0 6px;
+        font-size: 1.65rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      header p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.95rem;
+        line-height: 1.5;
+      }
+
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: 14px;
+        padding: 20px;
+      }
+
+      form {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      label {
+        font-size: 0.85rem;
+        font-weight: 600;
+        color: #c7d3e6;
+      }
+
+      .hint {
+        font-size: 0.78rem;
+        color: var(--muted);
+      }
+
+      input[type="url"],
+      input[type="text"],
+      input[type="number"] {
+        width: 100%;
+        background: #0b1019;
+        color: var(--text);
+        border: 1px solid var(--panel-border);
+        border-radius: 9px;
+        padding: 11px 13px;
+        font-size: 0.95rem;
+        font-family: var(--sans);
+        outline: none;
+        transition: border-color 0.15s ease;
+      }
+
+      input:focus {
+        border-color: var(--accent);
+      }
+
+      .row {
+        display: grid;
+        grid-template-columns: 1fr 180px;
+        gap: 14px;
+      }
+
+      @media (max-width: 600px) {
+        .row {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .checkbox-row {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 0.9rem;
+        color: #cbd5e1;
+        user-select: none;
+        cursor: pointer;
+      }
+
+      .checkbox-row input {
+        width: 16px;
+        height: 16px;
+        accent-color: var(--accent);
+      }
+
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      button {
+        border: 0;
+        border-radius: 9px;
+        padding: 11px 18px;
+        font-size: 0.92rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.15s ease, opacity 0.15s ease;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: #fff;
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+      }
+
+      .btn-secondary {
+        background: #1e293b;
+        color: var(--text);
+        border: 1px solid var(--panel-border);
+      }
+
+      .btn-secondary:hover:not(:disabled) {
+        background: #273549;
+      }
+
+      .btn-link {
+        display: inline-flex;
+        align-items: center;
+        background: #16a34a;
+        color: #fff;
+        border-radius: 9px;
+        padding: 11px 18px;
+        font-size: 0.92rem;
+        font-weight: 600;
+        text-decoration: none;
+        transition: background 0.15s ease;
+      }
+
+      .btn-link:hover {
+        background: #15803d;
+      }
+
+      button:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+
+      .status-line {
+        font-size: 0.86rem;
+        color: var(--muted);
+        margin-left: auto;
+        font-family: var(--mono);
+      }
+
+      .result-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        font-family: var(--mono);
+      }
+
+      .badge.ok {
+        background: rgba(34, 197, 94, 0.14);
+        color: #4ade80;
+      }
+
+      .badge.err {
+        background: rgba(239, 68, 68, 0.14);
+        color: #f87171;
+      }
+
+      .badge.warn {
+        background: rgba(245, 158, 11, 0.14);
+        color: #fbbf24;
+      }
+
+      .output-box {
+        background: #090d14;
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        padding: 14px;
+        font-family: var(--mono);
+        font-size: 0.86rem;
+        line-height: 1.6;
+        word-break: break-all;
+        white-space: pre-wrap;
+      }
+
+      .output-actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 12px;
+        flex-wrap: wrap;
+      }
+
+      .hidden {
+        display: none;
+      }
+
+      .history-list {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .history-item {
+        background: #0b1019;
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        padding: 12px;
+        font-size: 0.84rem;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .history-meta {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 0.76rem;
+      }
+
+      .history-url {
+        font-family: var(--mono);
+        word-break: break-all;
+        color: #93c5fd;
+      }
+
+      footer {
+        text-align: center;
+        color: var(--muted);
+        font-size: 0.8rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="container">
+      <header>
+        <h1>HLS Manifest Inspector</h1>
+        <p>
+          Passively inspect a web page's network requests in headless Chromium and log the first
+          <code>.m3u8</code> / <code>mpegurl</code> manifest URL and timestamp.
+        </p>
+      </header>
+
+      <section class="card">
+        <form id="inspectForm">
+          <div class="field">
+            <label for="urlInput">Target Page URL</label>
+            <input
+              id="urlInput"
+              name="url"
+              type="url"
+              required
+              placeholder="https://example.com/player"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="row">
+            <div class="field">
+              <label for="clickInput">Click Selector <span class="hint">(optional)</span></label>
+              <input
+                id="clickInput"
+                name="click"
+                type="text"
+                placeholder="e.g. video or .player-video"
+                autocomplete="off"
+              />
+            </div>
+
+            <div class="field">
+              <label for="timeoutInput">Timeout (ms)</label>
+              <input
+                id="timeoutInput"
+                name="timeout"
+                type="number"
+                min="5000"
+                max="45000"
+                step="1000"
+                value="20000"
+              />
+            </div>
+          </div>
+
+          <label class="checkbox-row">
+            <input id="autoClickInput" type="checkbox" checked />
+            Auto-click largest visible <code>&lt;video&gt;</code> element if no selector is set
+          </label>
+
+          <div class="actions">
+            <button id="submitBtn" class="btn-primary" type="submit">Inspect Network</button>
+            <button id="cancelBtn" class="btn-secondary hidden" type="button">Cancel</button>
+            <span id="statusLine" class="status-line"></span>
+          </div>
+        </form>
+      </section>
+
+      <section id="resultCard" class="card hidden">
+        <div class="result-header">
+          <strong>Result</strong>
+          <span id="statusBadge" class="badge"></span>
+        </div>
+        <div id="outputBox" class="output-box"></div>
+        <div id="outputActions" class="output-actions hidden">
+          <a id="playNovaLink" class="btn-link" target="_blank" rel="noopener noreferrer">Play in NOVA</a>
+          <button id="copyUrlBtn" class="btn-secondary" type="button">Copy Manifest URL</button>
+          <button id="copyLogBtn" class="btn-secondary" type="button">Copy Full Output</button>
+        </div>
+      </section>
+
+      <section id="historyCard" class="card hidden">
+        <div class="result-header">
+          <strong>Session History</strong>
+          <button id="clearHistoryBtn" class="btn-secondary" type="button">Clear</button>
+        </div>
+        <div id="historyList" class="history-list"></div>
+      </section>
+
+      <footer>
+        Passive inspection only · Does not download media segments or access cookies/auth headers.
+      </footer>
+    </main>
+
+    <script>
+      const form = document.getElementById('inspectForm');
+      const urlInput = document.getElementById('urlInput');
+      const clickInput = document.getElementById('clickInput');
+      const timeoutInput = document.getElementById('timeoutInput');
+      const autoClickInput = document.getElementById('autoClickInput');
+      const submitBtn = document.getElementById('submitBtn');
+      const cancelBtn = document.getElementById('cancelBtn');
+      const statusLine = document.getElementById('statusLine');
+      const resultCard = document.getElementById('resultCard');
+      const statusBadge = document.getElementById('statusBadge');
+      const outputBox = document.getElementById('outputBox');
+      const outputActions = document.getElementById('outputActions');
+      const playNovaLink = document.getElementById('playNovaLink');
+      const copyUrlBtn = document.getElementById('copyUrlBtn');
+      const copyLogBtn = document.getElementById('copyLogBtn');
+      const historyCard = document.getElementById('historyCard');
+      const historyList = document.getElementById('historyList');
+      const clearHistoryBtn = document.getElementById('clearHistoryBtn');
+
+      const NOVA_APP_URL = new URLSearchParams(window.location.search).get('app') || 'http://localhost:5173/';
+
+      let activeController = null;
+      let timerInterval = null;
+      let lastManifestUrl = '';
+      let lastFormattedLog = '';
+      const history = [];
+
+      function setBusy(busy) {
+        submitBtn.disabled = busy;
+        cancelBtn.classList.toggle('hidden', !busy);
+      }
+
+      function renderHistory() {
+        historyCard.classList.toggle('hidden', history.length === 0);
+        historyList.innerHTML = '';
+
+        for (const item of history) {
+          const el = document.createElement('div');
+          el.className = 'history-item';
+
+          const meta = document.createElement('div');
+          meta.className = 'history-meta';
+          meta.textContent = `${item.timestamp}  ·  ${item.pageUrl}`;
+
+          const manifest = document.createElement('div');
+          manifest.className = 'history-url';
+          manifest.textContent = item.manifestUrl;
+
+          el.appendChild(meta);
+          el.appendChild(manifest);
+          historyList.appendChild(el);
+        }
+      }
+
+      async function copyText(button, text) {
+        const original = button.textContent;
+        try {
+          await navigator.clipboard.writeText(text);
+          button.textContent = 'Copied!';
+          setTimeout(() => {
+            button.textContent = original;
+          }, 1500);
+        } catch {
+          button.textContent = 'Copy failed';
+          setTimeout(() => {
+            button.textContent = original;
+          }, 1500);
+        }
+      }
+
+      copyUrlBtn.addEventListener('click', () => copyText(copyUrlBtn, lastManifestUrl));
+      copyLogBtn.addEventListener('click', () => copyText(copyLogBtn, lastFormattedLog));
+
+      clearHistoryBtn.addEventListener('click', () => {
+        history.length = 0;
+        renderHistory();
+      });
+
+      cancelBtn.addEventListener('click', () => {
+        if (activeController) {
+          activeController.abort();
+        }
+      });
+
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+
+        const targetUrl = urlInput.value.trim();
+        if (!targetUrl) return;
+
+        const params = new URLSearchParams({
+          url: targetUrl,
+          autoClick: String(autoClickInput.checked),
+          timeout: String(timeoutInput.value || 20000),
+        });
+
+        const clickSelector = clickInput.value.trim();
+        if (clickSelector) {
+          params.set('click', clickSelector);
+        }
+
+        activeController = new AbortController();
+        setBusy(true);
+        const startedAt = Date.now();
+        statusLine.textContent = 'Running... 0.0s';
+
+        timerInterval = setInterval(() => {
+          const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+          statusLine.textContent = `Running... ${elapsed}s`;
+        }, 100);
+
+        try {
+          const res = await fetch(`/api/hls?${params.toString()}`, {
+            signal: activeController.signal,
+          });
+          const data = await res.json();
+          const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+          statusLine.textContent = `Done in ${elapsed}s`;
+
+          resultCard.classList.remove('hidden');
+
+          if (res.ok && data.manifestUrl) {
+            statusBadge.className = 'badge ok';
+            statusBadge.textContent = `${res.status} OK`;
+            lastManifestUrl = data.manifestUrl;
+            lastFormattedLog = `Manifest URL: ${data.manifestUrl}\nTimestamp: ${data.timestamp}`;
+            outputBox.textContent = lastFormattedLog;
+            playNovaLink.href = `${NOVA_APP_URL}?stream=${encodeURIComponent(data.manifestUrl)}&title=${encodeURIComponent('NOVA HLS Stream')}`;
+            outputActions.classList.remove('hidden');
+
+            history.unshift({
+              pageUrl: targetUrl,
+              manifestUrl: data.manifestUrl,
+              timestamp: data.timestamp,
+            });
+            if (history.length > 10) history.pop();
+            renderHistory();
+          } else {
+            statusBadge.className = res.status === 404 ? 'badge warn' : 'badge err';
+            statusBadge.textContent = `${res.status} ${res.statusText || 'Error'}`;
+            outputBox.textContent = JSON.stringify(data, null, 2);
+            outputActions.classList.add('hidden');
+          }
+        } catch (err) {
+          resultCard.classList.remove('hidden');
+          outputActions.classList.add('hidden');
+
+          if (err.name === 'AbortError') {
+            statusBadge.className = 'badge warn';
+            statusBadge.textContent = 'Cancelled';
+            outputBox.textContent = 'Inspection request cancelled.';
+            statusLine.textContent = 'Cancelled';
+          } else {
+            statusBadge.className = 'badge err';
+            statusBadge.textContent = 'Network Error';
+            outputBox.textContent = err.message || 'Request failed.';
+            statusLine.textContent = 'Failed';
+          }
+        } finally {
+          clearInterval(timerInterval);
+          activeController = null;
+          setBusy(false);
+        }
+      });
+    </script>
+  </body>
+</html>

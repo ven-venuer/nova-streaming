@@ -36,6 +36,38 @@ function formatTime(seconds) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function extractCueLines(cue) {
+  const raw = typeof cue?.text === 'string' ? cue.text : '';
+  if (!raw) return [];
+  const text = raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .trim();
+  if (!text) return [];
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
+const SUBTITLE_SIZE_OPTIONS = [
+  { id: 'small', label: 'Small' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'large', label: 'Large' },
+];
+
+function subtitleFontSize(size) {
+  if (size === 'small') return 'clamp(15px, 2vw, 24px)';
+  if (size === 'large') return 'clamp(22px, 3.4vw, 42px)';
+  return 'clamp(18px, 2.6vw, 32px)';
+}
+
 function describeMediaError(mediaError) {
   if (!mediaError) {
     return createStreamError(StreamErrorCode.MEDIA_ERROR, 'Video playback error.');
@@ -60,10 +92,15 @@ export default function NovaPlayer({
   format: formatProp = '',
   poster: posterProp,
   autoPlay = true,
+  title = '',
+  subtitle = '',
   initialTime = 0,
   initialVolume = 1,
   initialMuted = false,
   initialPlaybackRate = 1,
+  initialSubtitleSize = 'medium',
+  initialSubtitlesEnabled = false,
+  preferredSubtitleLang = 'en',
   onTimeUpdate,
   onEnded,
   onError,
@@ -80,12 +117,15 @@ export default function NovaPlayer({
   const progressRef = useRef(null);
   const hideTimer = useRef(null);
   const seekFeedbackTimer = useRef(null);
+  const resumeNoticeTimer = useRef(null);
   const hlsRef = useRef(null);
   const usingHlsJsRef = useRef(false);
   const subBlobRef = useRef(null);
   const subAbortRef = useRef(null);
   const isScrubbingRef = useRef(false);
   const initialTimeAppliedRef = useRef(false);
+  const subtitleUserSelectedRef = useRef(false);
+  const autoSubtitleAppliedRef = useRef(false);
 
   // Stable callback refs so parent re-renders never tear down active playback
   const onErrorRef = useRef(onError);
@@ -125,6 +165,12 @@ export default function NovaPlayer({
   const [qualityLevel, setQualityLevel] = useState(-1); // -1 = Auto
   const [subtitleTracks, setSubtitleTracks] = useState([]);
   const [subtitleTrack, setSubtitleTrack] = useState(-1);
+  const [subtitleSize, setSubtitleSize] = useState(
+    () => (SUBTITLE_SIZE_OPTIONS.some((o) => o.id === initialSubtitleSize) ? initialSubtitleSize : 'medium')
+  );
+  const [cueLines, setCueLines] = useState([]);
+  const [resumeNotice, setResumeNotice] = useState(null);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [seekBadge, setSeekBadge] = useState(null);
 
   const volumeRef = useRef(volume);
@@ -144,7 +190,29 @@ export default function NovaPlayer({
       url: s.url,
     })),
   ];
+  const allSubsSignature = allSubs.map((s) => `${s.id}:${s.lang}:${s.name}`).join('|');
   const hasSubtitles = allSubs.length > 0;
+
+  // Pull active cues from whichever text track is showing (HLS.js or external <track>)
+  const syncActiveCues = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || !video.textTracks) {
+      setCueLines((prev) => (prev.length ? [] : prev));
+      return;
+    }
+    const lines = [];
+    for (const track of Array.from(video.textTracks)) {
+      if (track.mode !== 'showing') continue;
+      const cues = track.activeCues;
+      if (!cues || !cues.length) continue;
+      for (const cue of Array.from(cues)) {
+        lines.push(...extractCueLines(cue));
+      }
+    }
+    setCueLines((prev) => (
+      prev.length === lines.length && prev.every((line, i) => line === lines[i]) ? prev : lines
+    ));
+  }, []);
   const detectedFormat = formatProp || detectStreamFormat(src, mimeType);
   const isHls = detectedFormat === 'hls';
 
@@ -184,7 +252,10 @@ export default function NovaPlayer({
     seekFeedbackTimer.current = setTimeout(() => setSeekBadge(null), 650);
   }, []);
 
-  useEffect(() => () => clearTimeout(seekFeedbackTimer.current), []);
+  useEffect(() => () => {
+    clearTimeout(seekFeedbackTimer.current);
+    clearTimeout(resumeNoticeTimer.current);
+  }, []);
 
   const onPlay = useCallback(() => {
     setPlaying(true);
@@ -209,8 +280,9 @@ export default function NovaPlayer({
     if (v.duration && isFinite(v.duration)) {
       setDuration(v.duration);
     }
+    syncActiveCues();
     onTimeUpdateRef.current?.(v.currentTime, v.duration);
-  }, []);
+  }, [syncActiveCues]);
 
   const onProgress = useCallback(() => {
     const v = videoRef.current;
@@ -239,13 +311,17 @@ export default function NovaPlayer({
           try {
             v.currentTime = clamped;
             setCurrentTime(clamped);
+            setResumeNotice(`Resumed from ${formatTime(clamped)}`);
+            clearTimeout(resumeNoticeTimer.current);
+            resumeNoticeTimer.current = setTimeout(() => setResumeNotice(null), 2800);
           } catch {
             // Ignore seek failure before range is seekable
           }
         }
       }
     }
-  }, []);
+    window.setTimeout(syncActiveCues, 0);
+  }, [syncActiveCues]);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
@@ -311,7 +387,8 @@ export default function NovaPlayer({
     e.currentTarget.releasePointerCapture?.(e.pointerId);
     setHoverTime(null);
     scheduleHide();
-  }, [scheduleHide]);
+    window.setTimeout(syncActiveCues, 0);
+  }, [scheduleHide, syncActiveCues]);
 
   const toggleMute = useCallback(() => {
     const v = videoRef.current;
@@ -375,20 +452,39 @@ export default function NovaPlayer({
     const syncFs = () => {
       setIsFullscreen(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
     };
-    const onWebkitBegin = () => setIsFullscreen(true);
-    const onWebkitEnd = () => setIsFullscreen(false);
+    const onWebkitBegin = () => {
+      setIsFullscreen(true);
+      setIsNativeFullscreen(true);
+    };
+    const onWebkitEnd = () => {
+      setIsFullscreen(false);
+      setIsNativeFullscreen(false);
+    };
+    const onTrackChange = () => {
+      window.setTimeout(syncActiveCues, 0);
+    };
 
     document.addEventListener('fullscreenchange', syncFs);
     document.addEventListener('webkitfullscreenchange', syncFs);
     v?.addEventListener('webkitbeginfullscreen', onWebkitBegin);
     v?.addEventListener('webkitendfullscreen', onWebkitEnd);
+    if (v?.textTracks) {
+      v.textTracks.addEventListener('change', onTrackChange);
+      v.textTracks.addEventListener('addtrack', onTrackChange);
+      v.textTracks.addEventListener('removetrack', onTrackChange);
+    }
     return () => {
       document.removeEventListener('fullscreenchange', syncFs);
       document.removeEventListener('webkitfullscreenchange', syncFs);
       v?.removeEventListener('webkitbeginfullscreen', onWebkitBegin);
       v?.removeEventListener('webkitendfullscreen', onWebkitEnd);
+      if (v?.textTracks) {
+        v.textTracks.removeEventListener('change', onTrackChange);
+        v.textTracks.removeEventListener('addtrack', onTrackChange);
+        v.textTracks.removeEventListener('removetrack', onTrackChange);
+      }
     };
-  }, []);
+  }, [syncActiveCues]);
 
   const changeSpeed = useCallback((s) => {
     const v = videoRef.current;
@@ -411,10 +507,41 @@ export default function NovaPlayer({
   }, [resetHideTimer]);
 
   const changeSubtitle = useCallback((index) => {
+    subtitleUserSelectedRef.current = true;
     setSubtitleTrack(index);
+    setCueLines([]);
     setShowSubtitles(false);
+    if (index >= 0) {
+      const target = allSubs.find((s) => s.id === index);
+      const pref = { subtitleEnabled: true };
+      if (target?.lang) pref.subtitleLang = target.lang;
+      onPlaybackStateChangeRef.current?.(pref);
+    } else {
+      onPlaybackStateChangeRef.current?.({ subtitleEnabled: false });
+    }
     resetHideTimer();
-  }, [resetHideTimer]);
+  }, [allSubs, resetHideTimer]);
+
+  const changeSubtitleSize = useCallback((size) => {
+    if (!SUBTITLE_SIZE_OPTIONS.some((o) => o.id === size)) return;
+    setSubtitleSize(size);
+    onPlaybackStateChangeRef.current?.({ subtitleSize: size });
+  }, []);
+
+  // Auto-select a subtitle track from saved preferences once tracks exist
+  useEffect(() => {
+    if (!initialSubtitlesEnabled || subtitleUserSelectedRef.current || autoSubtitleAppliedRef.current) return;
+    if (!ready || subtitleTrack >= 0 || allSubs.length === 0) return;
+    autoSubtitleAppliedRef.current = true;
+    const pref = String(preferredSubtitleLang || 'en').toLowerCase();
+    const prefShort = pref.slice(0, 2);
+    const match = allSubs.find((s) => {
+      const lang = String(s.lang || '').toLowerCase();
+      return lang && (lang === pref || lang.slice(0, 2) === prefShort || lang.includes(prefShort));
+    });
+    setSubtitleTrack((match || allSubs[0]).id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSubtitlesEnabled, preferredSubtitleLang, ready, subtitleTrack, allSubsSignature]);
 
   // ── Apply subtitle selection (HLS tracks + external SRT→VTT via blob URL) ──
   useEffect(() => {
@@ -432,6 +559,7 @@ export default function NovaPlayer({
     video.querySelectorAll('track[data-external]').forEach(t => t.remove());
 
     if (hls && hls.subtitleTracks) hls.subtitleTrack = -1;
+    setCueLines([]);
 
     if (subtitleTrack < 0) return;
 
@@ -478,6 +606,7 @@ export default function NovaPlayer({
           if (track.track) {
             track.track.mode = 'showing';
           }
+          window.setTimeout(syncActiveCues, 0);
         })
         .catch(() => {});
     }
@@ -491,7 +620,7 @@ export default function NovaPlayer({
       }
       video.querySelectorAll('track[data-external]').forEach(t => t.remove());
     };
-  }, [subtitleTrack, subtitleTracks, externalSubtitles]);
+  }, [subtitleTrack, subtitleTracks, externalSubtitles, syncActiveCues]);
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
@@ -542,13 +671,20 @@ export default function NovaPlayer({
           setShowSettings(false);
           resetHideTimer();
           break;
+        case 'KeyN':
+          if (isTv && hasNextEpisode && onNextEpisode) {
+            e.preventDefault();
+            onNextEpisode();
+            resetHideTimer();
+          }
+          break;
         default:
           break;
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [togglePlay, toggleFullscreen, toggleMute, seekBy, adjustVolume, showSettings, showSubtitles, resetHideTimer]);
+  }, [togglePlay, toggleFullscreen, toggleMute, seekBy, adjustVolume, showSettings, showSubtitles, resetHideTimer, isTv, hasNextEpisode, onNextEpisode]);
 
   // ── HLS.js / Media initialization ──
   useEffect(() => {
@@ -570,6 +706,8 @@ export default function NovaPlayer({
 
     usingHlsJsRef.current = false;
     initialTimeAppliedRef.current = false;
+    subtitleUserSelectedRef.current = false;
+    autoSubtitleAppliedRef.current = false;
 
     setLoading(true);
     setReady(false);
@@ -581,6 +719,8 @@ export default function NovaPlayer({
     setQualityLevel(-1);
     setSubtitleTracks([]);
     setSubtitleTrack(-1);
+    setCueLines([]);
+    setResumeNotice(null);
 
     const loadTimeout = setTimeout(() => {
       if (disposed || settled) return;
@@ -640,6 +780,7 @@ export default function NovaPlayer({
               }))
             );
           }
+          handleSubtitleTracks();
           markReady();
         });
         hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, handleSubtitleTracks);
@@ -720,9 +861,16 @@ export default function NovaPlayer({
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const bufferedPct = duration > 0 ? Math.min(100, (buffered / duration) * 100) : 0;
 
+  const handleContainerDoubleClick = useCallback((e) => {
+    if (e.target?.closest?.('button, input, a, [role="slider"], [role="menu"]')) return;
+    e.preventDefault();
+    toggleFullscreen();
+  }, [toggleFullscreen]);
+
   return (
     <div
       ref={containerRef}
+      onDoubleClick={handleContainerDoubleClick}
       onPointerMove={(e) => {
         if (e.pointerType !== 'touch') resetHideTimer();
       }}
@@ -747,9 +895,11 @@ export default function NovaPlayer({
       {/* Video element */}
       <video
         ref={videoRef}
+        className={`nova-native-video${isNativeFullscreen ? ' nova-cues-native' : ''}`}
         poster={posterProp}
         autoPlay={autoPlay}
         playsInline
+        onSeeked={() => window.setTimeout(syncActiveCues, 0)}
         onPointerUp={handleVideoPointerUp}
         onPlay={onPlay}
         onPause={onPause}
@@ -785,8 +935,10 @@ export default function NovaPlayer({
               inset: 0,
               zIndex: 20,
               display: 'flex',
+              flexDirection: 'column',
               alignItems: 'center',
               justifyContent: 'center',
+              gap: 16,
               background: ready ? 'rgba(8,8,16,0.35)' : THEME.bg,
               pointerEvents: 'none',
             }}
@@ -802,7 +954,122 @@ export default function NovaPlayer({
                 borderRadius: '50%',
               }}
             />
+            {!ready && (title || subtitle) && (
+              <div style={{ textAlign: 'center', padding: '0 24px', maxWidth: '86%' }}>
+                {title && (
+                  <div
+                    style={{
+                      color: THEME.text,
+                      fontSize: 16,
+                      fontWeight: 700,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {title}
+                  </div>
+                )}
+                {subtitle && (
+                  <div style={{ color: THEME.textSec, fontSize: 12.5, marginTop: 4 }}>{subtitle}</div>
+                )}
+                <div style={{ color: THEME.textMuted, fontSize: 11.5, marginTop: 12, letterSpacing: 0.3 }}>
+                  Preparing your stream…
+                </div>
+              </div>
+            )}
           </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Custom subtitle overlay (native cues hidden via CSS; native fullscreen falls back) */}
+      {!isNativeFullscreen && cueLines.length > 0 && (
+        <div
+          aria-live="off"
+          style={{
+            position: 'absolute',
+            left: '50%',
+            bottom: showControls && ready ? 'clamp(104px, 15vh, 140px)' : 'clamp(28px, 6vh, 56px)',
+            transform: 'translateX(-50%)',
+            zIndex: 16,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 4,
+            width: 'max-content',
+            maxWidth: '92%',
+            pointerEvents: 'none',
+            transition: 'bottom 0.2s ease',
+            fontFamily: 'DM Sans, system-ui, sans-serif',
+            fontSize: subtitleFontSize(subtitleSize),
+            lineHeight: 1.3,
+            fontWeight: 600,
+            textAlign: 'center',
+          }}
+        >
+          {cueLines.map((line, idx) => (
+            <span
+              key={`${idx}-${line}`}
+              style={{
+                display: 'inline',
+                padding: '0.14em 0.5em',
+                borderRadius: 6,
+                background: 'rgba(8, 8, 16, 0.78)',
+                color: '#ffffff',
+                textShadow: '0 2px 6px rgba(0,0,0,0.85)',
+                boxDecorationBreak: 'clone',
+                WebkitBoxDecorationBreak: 'clone',
+                whiteSpace: 'pre-wrap',
+                overflowWrap: 'break-word',
+              }}
+            >
+              {line}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Resume toast */}
+      <AnimatePresence>
+        {resumeNotice && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 'max(74px, calc(env(safe-area-inset-top) + 64px))',
+              left: 0,
+              right: 0,
+              zIndex: 24,
+              display: 'flex',
+              justifyContent: 'center',
+              pointerEvents: 'none',
+            }}
+          >
+            <motion.div
+              key="resume-notice"
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2 }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '7px 14px',
+                borderRadius: 999,
+                background: 'rgba(10, 10, 18, 0.86)',
+                border: '1px solid rgba(255,255,255,0.14)',
+                backdropFilter: 'blur(12px)',
+                color: '#fff',
+                fontSize: 12.5,
+                fontWeight: 600,
+                whiteSpace: 'nowrap',
+                boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+              }}
+            >
+              <RotateCcw size={13} />
+              {resumeNotice}
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
 
@@ -1084,6 +1351,7 @@ export default function NovaPlayer({
               <button
                 type="button"
                 aria-label={playing ? 'Pause' : 'Play'}
+                title={playing ? 'Pause (Space)' : 'Play (Space)'}
                 className="nova-player-btn nova-player-icon-btn"
                 onClick={togglePlay}
               >
@@ -1094,6 +1362,7 @@ export default function NovaPlayer({
               <button
                 type="button"
                 aria-label="Rewind 10 seconds"
+                title="Rewind 10s (←)"
                 className="nova-player-btn nova-player-icon-btn nova-hide-xs"
                 onClick={() => seekBy(-10)}
               >
@@ -1102,6 +1371,7 @@ export default function NovaPlayer({
               <button
                 type="button"
                 aria-label="Forward 10 seconds"
+                title="Forward 10s (→)"
                 className="nova-player-btn nova-player-icon-btn nova-hide-xs"
                 onClick={() => seekBy(10)}
               >
@@ -1117,6 +1387,7 @@ export default function NovaPlayer({
                 <button
                   type="button"
                   aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}
+                  title={muted || volume === 0 ? 'Unmute (M)' : 'Mute (M)'}
                   className="nova-player-btn nova-player-icon-btn"
                   onClick={toggleMute}
                 >
@@ -1174,11 +1445,43 @@ export default function NovaPlayer({
 
               <div style={{ flex: 1 }} />
 
+              {/* Next episode */}
+              {isTv && hasNextEpisode && onNextEpisode && (
+                <button
+                  type="button"
+                  aria-label="Next episode"
+                  title="Next episode (N)"
+                  className="nova-player-btn"
+                  onClick={() => {
+                    onNextEpisode();
+                    resetHideTimer();
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '7px 11px',
+                    borderRadius: 10,
+                    border: '1px solid rgba(255,255,255,0.16)',
+                    background: 'rgba(255,255,255,0.08)',
+                    color: '#fff',
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    minHeight: 38,
+                  }}
+                >
+                  <SkipForward size={16} />
+                  <span className="nova-hide-xs">Next</span>
+                </button>
+              )}
+
               {/* Subtitles */}
               <div style={{ position: 'relative' }}>
                 <button
                   type="button"
                   aria-label="Subtitles"
+                  title="Subtitles (C)"
                   aria-expanded={showSubtitles}
                   className="nova-player-btn nova-player-icon-btn"
                   onClick={() => {
@@ -1189,8 +1492,24 @@ export default function NovaPlayer({
                   style={{
                     color: subtitleTrack >= 0 ? THEME.primary : '#fff',
                     opacity: hasSubtitles ? 1 : 0.5,
+                    background: subtitleTrack >= 0 ? 'rgba(229,9,20,0.16)' : undefined,
+                    position: 'relative',
                   }}
                 >
+                  {subtitleTrack >= 0 && (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        top: 5,
+                        right: 5,
+                        width: 6,
+                        height: 6,
+                        borderRadius: '50%',
+                        background: THEME.primary,
+                      }}
+                    />
+                  )}
                   <Subtitles size={19} />
                 </button>
                 <AnimatePresence>
@@ -1268,7 +1587,8 @@ export default function NovaPlayer({
               <div style={{ position: 'relative' }}>
                 <button
                   type="button"
-                  aria-label="Playback speed"
+                  aria-label="Player settings"
+                  title="Settings"
                   aria-expanded={showSettings}
                   className="nova-player-btn nova-player-icon-btn"
                   onClick={() => {
@@ -1283,7 +1603,7 @@ export default function NovaPlayer({
                   {showSettings && (
                     <motion.div
                       role="menu"
-                      aria-label="Playback speed"
+                      aria-label="Player settings"
                       initial={{ opacity: 0, y: 8, scale: 0.96 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 8, scale: 0.96 }}
@@ -1359,6 +1679,26 @@ export default function NovaPlayer({
                           ))}
                         </>
                       )}
+                      <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', margin: '6px 4px' }} />
+                      <div style={{ padding: '4px 10px', fontSize: 11, color: THEME.textMuted, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 1 }}>
+                        Subtitle size
+                      </div>
+                      {SUBTITLE_SIZE_OPTIONS.map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={subtitleSize === opt.id}
+                          className="nova-player-menu-item"
+                          data-active={subtitleSize === opt.id}
+                          onClick={() => changeSubtitleSize(opt.id)}
+                        >
+                          <span style={{ width: 16, display: 'inline-flex', justifyContent: 'center' }}>
+                            {subtitleSize === opt.id && <Check size={14} />}
+                          </span>
+                          <span>{opt.label}</span>
+                        </button>
+                      ))}
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -1368,6 +1708,7 @@ export default function NovaPlayer({
               <button
                 type="button"
                 aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                title={isFullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
                 className="nova-player-btn nova-player-icon-btn"
                 onClick={toggleFullscreen}
               >

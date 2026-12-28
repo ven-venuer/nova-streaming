@@ -5,10 +5,13 @@
  */
 
 const GUEST_POSITIONS_KEY = 'nova-playback-positions-v1';
+const GUEST_WATCHED_KEY = 'nova-watched-episodes-v1';
 const GUEST_PREFS_KEY = 'nova-player-prefs-v1';
 const MAX_STORED_POSITIONS = 200;
+const MAX_STORED_WATCHED = 1000;
 const MIN_RESUME_SECONDS = 5;
 const COMPLETE_THRESHOLD = 0.95;
+const EPISODE_KEY_RE = /^tv:[a-zA-Z0-9_-]{1,32}:s(\d{1,4}):e(\d{1,5})$/;
 
 let activePlaybackOwner = null;
 const changeListeners = new Set();
@@ -34,6 +37,46 @@ function getPositionsKey(owner = activePlaybackOwner) {
 
 function getPrefsKey(owner = activePlaybackOwner) {
   return owner ? `nova-${owner}-player-prefs-v1` : GUEST_PREFS_KEY;
+}
+
+function getWatchedKey(owner = activePlaybackOwner) {
+  return owner ? `nova-${owner}-watched-episodes-v1` : GUEST_WATCHED_KEY;
+}
+
+function sanitizeWatchedMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [key, val] of Object.entries(raw)) {
+    if (!EPISODE_KEY_RE.test(key)) continue;
+    const updatedAt = Number(val && typeof val === 'object' ? val.updatedAt : val);
+    out[key] = Number.isFinite(updatedAt) && updatedAt > 0 ? Math.floor(updatedAt) : Date.now();
+  }
+  return out;
+}
+
+function trimWatchedMap(map) {
+  const keys = Object.keys(map);
+  if (keys.length <= MAX_STORED_WATCHED) return map;
+  const sorted = keys.sort((a, b) => (map[a] || 0) - (map[b] || 0));
+  const excess = sorted.length - MAX_STORED_WATCHED;
+  for (let i = 0; i < excess; i += 1) {
+    delete map[sorted[i]];
+  }
+  return map;
+}
+
+function writeWatchedEntry(store, key, watched) {
+  if (!store || !EPISODE_KEY_RE.test(key)) return null;
+  const watchedKey = getWatchedKey();
+  const map = sanitizeWatchedMap(readJson(store, watchedKey, {}));
+  if (watched) {
+    map[key] = Date.now();
+    trimWatchedMap(map);
+  } else {
+    delete map[key];
+  }
+  writeJson(store, watchedKey, map);
+  return map;
 }
 
 export function subscribePlaybackState(listener) {
@@ -203,6 +246,7 @@ export function savePlaybackPosition(
   if (safeDuration > 0 && progress >= COMPLETE_THRESHOLD) {
     delete positions[key];
     writeJson(store, posKey, positions);
+    if (type === 'tv') writeWatchedEntry(store, key, true);
     emitPlaybackChange({ kind: 'position_cleared', key, positions, owner: activePlaybackOwner });
     return null;
   }
@@ -259,6 +303,56 @@ export function clearPlaybackPosition(
   }
 }
 
+// ── Watched episode tracking (per account scoped) ──
+
+function getEpisodeWatchedKey({ mediaId, season, episode }) {
+  const s = Number(season);
+  const e = Number(episode);
+  if (!Number.isInteger(s) || s < 1 || !Number.isInteger(e) || e < 1) return null;
+  const key = getMediaResumeKey(mediaId, 'tv', s, e);
+  return key && EPISODE_KEY_RE.test(key) ? key : null;
+}
+
+export function getAllWatchedEpisodes(storage = null, owner = activePlaybackOwner) {
+  const store = getStorage(storage);
+  return sanitizeWatchedMap(readJson(store, getWatchedKey(owner), {}));
+}
+
+export function markEpisodeWatched(
+  { mediaId, season = null, episode = null },
+  storage = null
+) {
+  const key = getEpisodeWatchedKey({ mediaId, season, episode });
+  if (!key) return null;
+  const store = getStorage(storage);
+  if (!store) return key;
+  const watched = writeWatchedEntry(store, key, true);
+  emitPlaybackChange({ kind: 'episode_watched', key, watched, owner: activePlaybackOwner });
+  return key;
+}
+
+export function clearEpisodeWatched(
+  { mediaId, season = null, episode = null },
+  storage = null
+) {
+  const key = getEpisodeWatchedKey({ mediaId, season, episode });
+  if (!key) return null;
+  const store = getStorage(storage);
+  if (!store) return null;
+  const watched = writeWatchedEntry(store, key, false);
+  emitPlaybackChange({ kind: 'episode_unwatched', key, watched, owner: activePlaybackOwner });
+  return key;
+}
+
+export function isEpisodeWatched(
+  { mediaId, season = null, episode = null },
+  storage = null
+) {
+  const key = getEpisodeWatchedKey({ mediaId, season, episode });
+  if (!key) return false;
+  return Boolean(getAllWatchedEpisodes(storage)[key]);
+}
+
 const DEFAULT_PREFS = {
   preferredProvider: null,
   volume: 1,
@@ -266,6 +360,7 @@ const DEFAULT_PREFS = {
   playbackRate: 1,
   subtitleEnabled: false,
   subtitleLang: 'en',
+  subtitleSize: 'medium',
   blockPopups: true,
   sandboxDisabledProviders: [],
   sandboxEnabledProviders: [],
@@ -309,6 +404,9 @@ export function savePlayerPreferences(partial, storage = null, { owner = activeP
   }
   if ('subtitleLang' in partial && typeof partial.subtitleLang === 'string') {
     next.subtitleLang = partial.subtitleLang.trim() || 'en';
+  }
+  if ('subtitleSize' in partial && ['small', 'medium', 'large'].includes(partial.subtitleSize)) {
+    next.subtitleSize = partial.subtitleSize;
   }
   if ('blockPopups' in partial) {
     next.blockPopups = Boolean(partial.blockPopups);

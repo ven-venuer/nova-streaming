@@ -1,0 +1,17 @@
+{
+  "name": "hls-listener-vercel",
+  "version": "1.0.0",
+  "description": "Generic, stateless HLS (.m3u8 / mpegurl) network inspector web UI and Vercel Serverless Function.",
+  "type": "module",
+  "scripts": {
+    "dev": "vercel dev",
+    "deploy": "vercel --prod"
+  },
+  "dependencies": {
+    "@sparticuz/chromium-min": "131.0.1",
+    "playwright-core": "1.49.1"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
