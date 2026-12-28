@@ -106,6 +106,7 @@ export const STREAM_PROVIDERS = [
       autoNext: true,
       postMessageEvents: true,
       errorEvents: true,
+      supportsSandbox: true,
     },
   },
   {
@@ -128,6 +129,7 @@ export const STREAM_PROVIDERS = [
       subtitles: false,
       autoNext: false,
       postMessageEvents: true,
+      supportsSandbox: false,
     },
   },
   {
@@ -149,6 +151,7 @@ export const STREAM_PROVIDERS = [
       subtitles: true,
       autoNext: true,
       postMessageEvents: true,
+      supportsSandbox: false,
     },
   },
   {
@@ -171,6 +174,7 @@ export const STREAM_PROVIDERS = [
       autoNext: false,
       postMessageEvents: true,
       availabilityApi: true,
+      supportsSandbox: false,
     },
   },
   {
@@ -192,6 +196,7 @@ export const STREAM_PROVIDERS = [
       subtitles: false,
       autoNext: false,
       postMessageEvents: true,
+      supportsSandbox: false,
     },
   },
   {
@@ -230,12 +235,13 @@ export const EMBED_SANDBOX_FLAGS =
   'allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock';
 
 /**
- * Computes the `sandbox` attribute for an embed provider iframe, honoring the
- * user's global `blockPopups` preference and per-provider exceptions.
+ * Computes the `sandbox` attribute for an embed provider iframe, honoring each
+ * provider's `capabilities.supportsSandbox` compatibility as well as global
+ * `blockPopups` and per-provider overrides.
  */
 export function getEmbedSandboxAttr(
   providerId,
-  { blockPopups = true, sandboxDisabledProviders = [] } = {}
+  { blockPopups = true, sandboxDisabledProviders = [], sandboxEnabledProviders = [] } = {}
 ) {
   if (!blockPopups) return undefined;
   const provider = getProviderById(providerId);
@@ -243,7 +249,10 @@ export function getEmbedSandboxAttr(
   if (Array.isArray(sandboxDisabledProviders) && sandboxDisabledProviders.includes(provider.id)) {
     return undefined;
   }
-  return EMBED_SANDBOX_FLAGS;
+  if (Array.isArray(sandboxEnabledProviders) && sandboxEnabledProviders.includes(provider.id)) {
+    return EMBED_SANDBOX_FLAGS;
+  }
+  return provider.capabilities?.supportsSandbox ? EMBED_SANDBOX_FLAGS : undefined;
 }
 
 export function getProviderById(providerId) {

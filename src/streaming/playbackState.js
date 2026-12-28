@@ -268,6 +268,7 @@ const DEFAULT_PREFS = {
   subtitleLang: 'en',
   blockPopups: true,
   sandboxDisabledProviders: [],
+  sandboxEnabledProviders: [],
 };
 
 export function getPlayerPreferences(storage = null, owner = activePlaybackOwner) {
@@ -278,6 +279,9 @@ export function getPlayerPreferences(storage = null, owner = activePlaybackOwner
     ...(saved && typeof saved === 'object' ? saved : {}),
     sandboxDisabledProviders: Array.isArray(saved?.sandboxDisabledProviders)
       ? saved.sandboxDisabledProviders.filter((id) => typeof id === 'string' && id.trim())
+      : [],
+    sandboxEnabledProviders: Array.isArray(saved?.sandboxEnabledProviders)
+      ? saved.sandboxEnabledProviders.filter((id) => typeof id === 'string' && id.trim())
       : [],
   };
 }
@@ -313,6 +317,15 @@ export function savePlayerPreferences(partial, storage = null, { owner = activeP
     next.sandboxDisabledProviders = Array.from(
       new Set(
         partial.sandboxDisabledProviders
+          .filter((id) => typeof id === 'string' && /^[a-z0-9_-]{1,32}$/i.test(id.trim()))
+          .map((id) => id.trim().toLowerCase())
+      )
+    ).slice(0, 20);
+  }
+  if ('sandboxEnabledProviders' in partial && Array.isArray(partial.sandboxEnabledProviders)) {
+    next.sandboxEnabledProviders = Array.from(
+      new Set(
+        partial.sandboxEnabledProviders
           .filter((id) => typeof id === 'string' && /^[a-z0-9_-]{1,32}$/i.test(id.trim()))
           .map((id) => id.trim().toLowerCase())
       )

@@ -342,24 +342,30 @@ describe('Provider URL building and provider-specific compatibility', () => {
     assert.equal(buildProviderEmbedUrl('vidbolt', { id: 'tt0944947', type: 'tv', season: 1, episode: 1 }), null);
   });
 
-  it('builds sandbox attribute that blocks popups and top-navigation by default, with per-provider override', () => {
+  it('builds sandbox attribute for sandbox-compatible providers (Cinesrc) and avoids breaking sandbox-rejecting providers by default', () => {
     assert.ok(!EMBED_SANDBOX_FLAGS.includes('allow-popups'));
     assert.ok(!EMBED_SANDBOX_FLAGS.includes('allow-top-navigation'));
     assert.ok(EMBED_SANDBOX_FLAGS.includes('allow-scripts'));
     assert.ok(EMBED_SANDBOX_FLAGS.includes('allow-same-origin'));
 
+    // Cinesrc supports sandbox natively -> protected by default
     assert.equal(getEmbedSandboxAttr('cinesrc'), EMBED_SANDBOX_FLAGS);
-    assert.equal(getEmbedSandboxAttr('vidnest', { blockPopups: true }), EMBED_SANDBOX_FLAGS);
-    assert.equal(getEmbedSandboxAttr('vidnest', { blockPopups: false }), undefined);
+    assert.equal(getEmbedSandboxAttr('cinesrc', { blockPopups: false }), undefined);
     assert.equal(
-      getEmbedSandboxAttr('vidlink', { blockPopups: true, sandboxDisabledProviders: ['vidlink'] }),
+      getEmbedSandboxAttr('cinesrc', { blockPopups: true, sandboxDisabledProviders: ['cinesrc'] }),
       undefined
     );
-    // Other providers remain protected even when one provider is exempted
+
+    // Providers that reject sandbox (Vidnest, Vidlink, Vidly, Vidbolt) default to unsandboxed unless explicitly opted in
+    assert.equal(getEmbedSandboxAttr('vidnest', { blockPopups: true }), undefined);
+    assert.equal(getEmbedSandboxAttr('vidlink', { blockPopups: true }), undefined);
+    assert.equal(getEmbedSandboxAttr('vidly', { blockPopups: true }), undefined);
+    assert.equal(getEmbedSandboxAttr('vidbolt', { blockPopups: true }), undefined);
     assert.equal(
-      getEmbedSandboxAttr('cinesrc', { blockPopups: true, sandboxDisabledProviders: ['vidlink'] }),
+      getEmbedSandboxAttr('vidlink', { blockPopups: true, sandboxEnabledProviders: ['vidlink'] }),
       EMBED_SANDBOX_FLAGS
     );
+
     // Direct providers do not use iframe sandbox
     assert.equal(getEmbedSandboxAttr('nova_native'), undefined);
   });

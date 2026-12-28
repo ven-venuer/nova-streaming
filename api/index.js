@@ -301,6 +301,15 @@ function sanitizePlayerPrefs(input) {
       )
     ).slice(0, 20);
   }
+  if (Array.isArray(input.sandboxEnabledProviders)) {
+    out.sandboxEnabledProviders = Array.from(
+      new Set(
+        input.sandboxEnabledProviders
+          .filter((id) => typeof id === 'string' && /^[a-z0-9_-]{1,32}$/i.test(id.trim()))
+          .map((id) => id.trim().toLowerCase())
+      )
+    ).slice(0, 20);
+  }
   return out;
 }
 

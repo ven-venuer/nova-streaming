@@ -317,8 +317,9 @@ export default function VideoPlayer() {
     () => getEmbedSandboxAttr(provider, {
       blockPopups: blockPopupsGlobal,
       sandboxDisabledProviders: playerPrefs.sandboxDisabledProviders || [],
+      sandboxEnabledProviders: playerPrefs.sandboxEnabledProviders || [],
     }),
-    [provider, blockPopupsGlobal, playerPrefs.sandboxDisabledProviders]
+    [provider, blockPopupsGlobal, playerPrefs.sandboxDisabledProviders, playerPrefs.sandboxEnabledProviders]
   );
   const isPopupBlockerActive = Boolean(embedSandboxAttr);
   const useNovaPlayer = Boolean(
@@ -995,10 +996,19 @@ export default function VideoPlayer() {
     const disabledList = Array.isArray(playerPrefs.sandboxDisabledProviders)
       ? playerPrefs.sandboxDisabledProviders
       : [];
+    const enabledList = Array.isArray(playerPrefs.sandboxEnabledProviders)
+      ? playerPrefs.sandboxEnabledProviders
+      : [];
 
     if (isPopupBlockerActive) {
-      const nextDisabled = Array.from(new Set([...disabledList, currentProvider.id]));
-      const next = savePlayerPreferences({ sandboxDisabledProviders: nextDisabled });
+      const nextDisabled = currentProvider.capabilities?.supportsSandbox
+        ? Array.from(new Set([...disabledList, currentProvider.id]))
+        : disabledList;
+      const nextEnabled = enabledList.filter((id) => id !== currentProvider.id);
+      const next = savePlayerPreferences({
+        sandboxDisabledProviders: nextDisabled,
+        sandboxEnabledProviders: nextEnabled,
+      });
       setPlayerPrefs(next);
       setEmbedLoaded(false);
       setEmbedStalled(false);
@@ -1006,17 +1016,31 @@ export default function VideoPlayer() {
       showSwitchNotice(`Popup Blocker OFF for ${currentProvider.shortName}`);
     } else {
       const nextDisabled = disabledList.filter((id) => id !== currentProvider.id);
+      const nextEnabled = currentProvider.capabilities?.supportsSandbox
+        ? enabledList
+        : Array.from(new Set([...enabledList, currentProvider.id]));
       const next = savePlayerPreferences({
         blockPopups: true,
         sandboxDisabledProviders: nextDisabled,
+        sandboxEnabledProviders: nextEnabled,
       });
       setPlayerPrefs(next);
       setEmbedLoaded(false);
       setEmbedStalled(false);
       setRetryNonce(n => n + 1);
-      showSwitchNotice(`Popup Blocker ON — new-tab ads blocked`);
+      showSwitchNotice(
+        currentProvider.capabilities?.supportsSandbox
+          ? 'Popup Blocker ON — new-tab ads blocked'
+          : `Popup Blocker forced ON for ${currentProvider.shortName} (provider may reject sandbox)`
+      );
     }
-  }, [currentProvider, isPopupBlockerActive, playerPrefs.sandboxDisabledProviders, showSwitchNotice]);
+  }, [
+    currentProvider,
+    isPopupBlockerActive,
+    playerPrefs.sandboxDisabledProviders,
+    playerPrefs.sandboxEnabledProviders,
+    showSwitchNotice,
+  ]);
 
   // ── Sync progress, ended, and season/episode from embed iframe postMessages (origin-validated) ──
   useEffect(() => {
@@ -1481,6 +1505,22 @@ export default function VideoPlayer() {
                         <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {p.name}
                         </span>
+                        {p.capabilities?.supportsSandbox && (
+                          <span
+                            title="Blocks new-tab popups natively"
+                            style={{
+                              fontSize: 9.5,
+                              fontWeight: 700,
+                              color: '#46d369',
+                              background: 'rgba(70,211,105,0.14)',
+                              padding: '2px 5px',
+                              borderRadius: 4,
+                              flexShrink: 0,
+                            }}
+                          >
+                            No Popups
+                          </span>
+                        )}
                         <span style={{ fontSize: 10, color: THEME.textMuted, flexShrink: 0 }}>
                           {p.mode === 'direct' ? 'HLS' : 'Embed'}
                         </span>
