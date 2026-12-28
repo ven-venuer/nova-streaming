@@ -1,5 +1,5 @@
-import chromium from '@sparticuz/chromium-min';
 import { chromium as playwrightChromium } from 'playwright-core';
+import { chromiumArgs, getChromiumExecutablePath } from '../lib/chromium-runtime.js';
 
 const DEFAULT_CHROMIUM_PACK_URL =
   'https://github.com/Sparticuz/chromium/releases/download/v131.0.1/chromium-v131.0.1-pack.tar';
@@ -303,12 +303,12 @@ async function launchBrowser() {
   }
 
   const packUrl = process.env.CHROMIUM_PACK_URL || DEFAULT_CHROMIUM_PACK_URL;
-  const executablePath = await chromium.executablePath(packUrl);
+  const executablePath = await getChromiumExecutablePath(packUrl);
 
   return playwrightChromium.launch({
     headless: true,
     executablePath,
-    args: chromium.args,
+    args: chromiumArgs,
   });
 }
 
