@@ -15,6 +15,7 @@ import {
   STREAM_PROVIDERS,
   EMBED_SANDBOX_FLAGS,
   getEmbedSandboxAttr,
+  sendProviderCommand,
   buildProviderEmbedUrl,
   checkVidlyAvailability,
   resolveDirectSource,
@@ -368,6 +369,33 @@ describe('Provider URL building and provider-specific compatibility', () => {
 
     // Direct providers do not use iframe sandbox
     assert.equal(getEmbedSandboxAttr('nova_native'), undefined);
+  });
+
+  it('sends origin-targeted postMessage remote commands for Vidbolt and Cinesrc', () => {
+    const sent = [];
+    const mockIframe = {
+      contentWindow: {
+        postMessage(msg, origin) {
+          sent.push({ msg, origin });
+        },
+      },
+    };
+    const vidbolt = STREAM_PROVIDERS.find((p) => p.id === 'vidbolt');
+    const cinesrc = STREAM_PROVIDERS.find((p) => p.id === 'cinesrc');
+    const vidlink = STREAM_PROVIDERS.find((p) => p.id === 'vidlink');
+
+    assert.equal(sendProviderCommand(mockIframe, vidbolt, 'play'), true);
+    assert.equal(sendProviderCommand(mockIframe, vidbolt, 'seek', 120.7), true);
+    assert.equal(sendProviderCommand(mockIframe, vidbolt, 'volume', 0.5), true);
+    assert.equal(sendProviderCommand(mockIframe, cinesrc, 'pause'), true);
+    assert.equal(sendProviderCommand(mockIframe, vidlink, 'play'), false);
+
+    assert.deepEqual(sent, [
+      { msg: { type: 'play' }, origin: 'https://vidbolt.xyz' },
+      { msg: { type: 'seek', time: 120 }, origin: 'https://vidbolt.xyz' },
+      { msg: { type: 'volume', volume: 0.5 }, origin: 'https://vidbolt.xyz' },
+      { msg: { type: 'cinesrc:command', command: 'pause', args: [] }, origin: 'https://cinesrc.st' },
+    ]);
   });
 
   it('returns null instead of silently falling back when given a direct or unknown provider', () => {

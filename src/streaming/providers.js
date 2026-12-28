@@ -107,6 +107,7 @@ export const STREAM_PROVIDERS = [
       postMessageEvents: true,
       errorEvents: true,
       supportsSandbox: true,
+      remoteControl: true,
     },
   },
   {
@@ -130,6 +131,7 @@ export const STREAM_PROVIDERS = [
       autoNext: false,
       postMessageEvents: true,
       supportsSandbox: false,
+      remoteControl: true,
     },
   },
   {
@@ -152,6 +154,7 @@ export const STREAM_PROVIDERS = [
       autoNext: true,
       postMessageEvents: true,
       supportsSandbox: false,
+      remoteControl: true,
     },
   },
   {
@@ -197,6 +200,7 @@ export const STREAM_PROVIDERS = [
       autoNext: false,
       postMessageEvents: true,
       supportsSandbox: false,
+      remoteControl: true,
     },
   },
   {
@@ -253,6 +257,67 @@ export function getEmbedSandboxAttr(
     return EMBED_SANDBOX_FLAGS;
   }
   return provider.capabilities?.supportsSandbox ? EMBED_SANDBOX_FLAGS : undefined;
+}
+
+/**
+ * Sends a documented, origin-targeted postMessage playback command to an embed iframe
+ * for providers that expose a remote control API (Vidbolt, Cinesrc).
+ * Because postMessage does not transfer transient user activation to the child iframe,
+ * controlling playback this way avoids click-triggered popup ads without needing `sandbox`.
+ *
+ * @param {HTMLIFrameElement | null} iframeEl
+ * @param {object | null} provider
+ * @param {'play' | 'pause' | 'seek' | 'volume' | 'muted'} command
+ * @param {number | boolean} [value]
+ * @returns {boolean}
+ */
+export function sendProviderCommand(iframeEl, provider, command, value) {
+  if (!iframeEl?.contentWindow || !provider || provider.mode !== 'embed') return false;
+  if (!provider.capabilities?.remoteControl) return false;
+  const targetOrigin = Array.isArray(provider.origins) && provider.origins[0] ? provider.origins[0] : null;
+  if (!targetOrigin) return false;
+
+  if (provider.id === 'vidbolt') {
+    let message = null;
+    if (command === 'play') message = { type: 'play' };
+    else if (command === 'pause') message = { type: 'pause' };
+    else if (command === 'seek' && Number.isFinite(Number(value))) {
+      message = { type: 'seek', time: Math.max(0, Math.floor(Number(value))) };
+    } else if (command === 'volume' && Number.isFinite(Number(value))) {
+      message = { type: 'volume', volume: Math.max(0, Math.min(1, Number(value))) };
+    } else if (command === 'muted') {
+      message = { type: 'volume', volume: value ? 0 : 1 };
+    }
+    if (!message) return false;
+    try {
+      iframeEl.contentWindow.postMessage(message, targetOrigin);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (provider.id === 'cinesrc') {
+    let payload = null;
+    if (command === 'play') payload = { type: 'cinesrc:command', command: 'play', args: [] };
+    else if (command === 'pause') payload = { type: 'cinesrc:command', command: 'pause', args: [] };
+    else if (command === 'seek' && Number.isFinite(Number(value))) {
+      payload = { type: 'cinesrc:command', command: 'seek', args: [Math.max(0, Math.floor(Number(value)))] };
+    } else if (command === 'volume' && Number.isFinite(Number(value))) {
+      payload = { type: 'cinesrc:command', command: 'setVolume', args: [Math.max(0, Math.min(1, Number(value)))] };
+    } else if (command === 'muted') {
+      payload = { type: 'cinesrc:command', command: 'setMuted', args: [Boolean(value)] };
+    }
+    if (!payload) return false;
+    try {
+      iframeEl.contentWindow.postMessage(payload, targetOrigin);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
 }
 
 export function getProviderById(providerId) {

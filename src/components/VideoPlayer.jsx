@@ -2,8 +2,9 @@ import React, { useContext, useEffect, useRef, useState, useCallback, useMemo } 
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft, X, ChevronLeft, ChevronRight,
-  ListVideo, Server, Check, Play, Film, RefreshCw, RotateCcw,
-  ShieldCheck, ShieldOff,
+  ListVideo, Server, Check, Play, Pause, Film, RefreshCw, RotateCcw,
+  ShieldCheck, ShieldOff, Maximize, Minimize, Volume2, VolumeX,
+  RotateCw, Lock, Unlock,
 } from 'lucide-react';
 import { AppContext } from '../App.jsx';
 import {
@@ -14,6 +15,7 @@ import {
   STREAM_PROVIDERS as PROVIDERS,
   getProviderById,
   getEmbedSandboxAttr,
+  sendProviderCommand,
   parseProviderMessage,
   StreamErrorCode,
   createStreamError,
@@ -229,6 +231,8 @@ export default function VideoPlayer() {
   const currentEpisode = Math.max(1, Number(playerEpisode) || 1);
 
   const containerRef = useRef(null);
+  const iframeRef = useRef(null);
+  const shieldBarTimerRef = useRef(null);
   const triedRef = useRef(new Set());
   const loaderTimer = useRef(null);
   const embedTimeoutRef = useRef(null);
@@ -309,9 +313,20 @@ export default function VideoPlayer() {
   const [showEpisodes, setShowEpisodes] = useState(false);
   const [drawerSeason, setDrawerSeason] = useState(1);
   const [showSources, setShowSources] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Embed Click Shield & Remote Control state (blocks click-activated popup ads without `sandbox`)
+  const [clickShieldActive, setClickShieldActive] = useState(false);
+  const [showShieldControls, setShowShieldControls] = useState(true);
+  const [embedPlaying, setEmbedPlaying] = useState(false);
+  const [embedTime, setEmbedTime] = useState(0);
+  const [embedDuration, setEmbedDuration] = useState(0);
+  const [embedMuted, setEmbedMuted] = useState(false);
+  const [embedVolume, setEmbedVolume] = useState(1);
 
   const currentProvider = useMemo(() => getProviderById(provider), [provider]);
   const isDirectStream = currentProvider?.mode === 'direct';
+  const supportsRemoteControl = Boolean(currentProvider?.capabilities?.remoteControl);
   const blockPopupsGlobal = playerPrefs.blockPopups !== false && userSettings?.blockPopups !== false;
   const embedSandboxAttr = useMemo(
     () => getEmbedSandboxAttr(provider, {
@@ -322,6 +337,63 @@ export default function VideoPlayer() {
     [provider, blockPopupsGlobal, playerPrefs.sandboxDisabledProviders, playerPrefs.sandboxEnabledProviders]
   );
   const isPopupBlockerActive = Boolean(embedSandboxAttr);
+  const isShieldProtecting = Boolean(!isDirectStream && (isPopupBlockerActive || clickShieldActive));
+
+  // Auto-enable Click Shield on remote-controllable unsandboxed providers (e.g. Vidbolt) when Popup Blocker is ON
+  useEffect(() => {
+    setEmbedPlaying(false);
+    setEmbedTime(0);
+    setEmbedDuration(0);
+    if (!currentProvider || currentProvider.mode !== 'embed') {
+      setClickShieldActive(false);
+      return;
+    }
+    const autoShield = Boolean(
+      blockPopupsGlobal &&
+      currentProvider.capabilities?.remoteControl &&
+      !currentProvider.capabilities?.supportsSandbox
+    );
+    setClickShieldActive(autoShield);
+    setShowShieldControls(true);
+  }, [provider, currentProvider, blockPopupsGlobal, mediaId, currentSeason, currentEpisode]);
+
+  // Track container fullscreen state
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
+
+  const toggleContainerFullscreen = useCallback(() => {
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) {
+      try {
+        if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } catch {}
+    } else if (containerRef.current) {
+      try {
+        if (containerRef.current.requestFullscreen) containerRef.current.requestFullscreen().catch(() => {});
+        else if (containerRef.current.webkitRequestFullscreen) containerRef.current.webkitRequestFullscreen();
+      } catch {}
+    }
+  }, []);
+
+  const revealShieldControls = useCallback(() => {
+    setShowShieldControls(true);
+    clearTimeout(shieldBarTimerRef.current);
+    shieldBarTimerRef.current = setTimeout(() => {
+      setShowShieldControls(false);
+    }, 3200);
+  }, []);
+
+  useEffect(() => () => clearTimeout(shieldBarTimerRef.current), []);
   const useNovaPlayer = Boolean(
     resolvedSource && resolvedSource.mode === 'direct' && resolvedSource.providerId === provider && !loadingSource
   );
@@ -1070,13 +1142,25 @@ export default function VideoPlayer() {
       }
 
       if (parsed.currentTime !== null) {
+        setEmbedTime(parsed.currentTime);
+        const effDur = parsed.duration || liveTimeRef.current.duration || 0;
+        if (parsed.duration) setEmbedDuration(parsed.duration);
         if (parsed.event === 'pause' || parsed.event === 'seeked') {
-          liveTimeRef.current = { currentTime: parsed.currentTime, duration: parsed.duration || 0 };
+          liveTimeRef.current = { currentTime: parsed.currentTime, duration: effDur };
           lastSavedAtRef.current = Date.now();
-          persistCurrentPosition(parsed.currentTime, parsed.duration || 0);
+          persistCurrentPosition(parsed.currentTime, effDur);
         } else {
-          handleTimeUpdate(parsed.currentTime, parsed.duration || 0);
+          handleTimeUpdate(parsed.currentTime, effDur);
         }
+      } else if (parsed.duration !== null) {
+        setEmbedDuration(parsed.duration);
+        liveTimeRef.current = { ...liveTimeRef.current, duration: parsed.duration };
+      }
+
+      if (parsed.event === 'play') {
+        setEmbedPlaying(true);
+      } else if (parsed.event === 'pause') {
+        setEmbedPlaying(false);
       }
 
       if (parsed.event === 'ready') {
@@ -1086,6 +1170,14 @@ export default function VideoPlayer() {
         setShowLoader(false);
         const latencyMs = embedStartTimeRef.current ? Date.now() - embedStartTimeRef.current : null;
         sourceMonitor.recordSuccess(currentProvider.id, latencyMs);
+        if (currentProvider.capabilities?.remoteControl) {
+          if (resumeTime >= 5) {
+            sendProviderCommand(iframeRef.current, currentProvider, 'seek', resumeTime);
+          }
+          if (autoPlayEnabled) {
+            sendProviderCommand(iframeRef.current, currentProvider, 'play');
+          }
+        }
         return;
       }
 
@@ -1105,6 +1197,7 @@ export default function VideoPlayer() {
       }
 
       if (parsed.event === 'ended') {
+        setEmbedPlaying(false);
         handlePlaybackEnded();
         return;
       }
@@ -1152,6 +1245,74 @@ export default function VideoPlayer() {
     persistCurrentPosition,
     handlePlaybackEnded,
     fallbackToNext,
+    autoPlayEnabled,
+    resumeTime,
+  ]);
+
+  // Remote-control actions when Click Shield is active (zero clicks enter iframe -> zero popup activation)
+  const handleShieldPlayPause = useCallback(() => {
+    if (!supportsRemoteControl) {
+      revealShieldControls();
+      return;
+    }
+    const nextPlay = !embedPlaying;
+    sendProviderCommand(iframeRef.current, currentProvider, nextPlay ? 'play' : 'pause');
+    setEmbedPlaying(nextPlay);
+    revealShieldControls();
+  }, [supportsRemoteControl, embedPlaying, currentProvider, revealShieldControls]);
+
+  const handleShieldSeek = useCallback((targetSec) => {
+    if (!supportsRemoteControl) return;
+    const clamped = Math.max(0, embedDuration > 0 ? Math.min(embedDuration, targetSec) : targetSec);
+    sendProviderCommand(iframeRef.current, currentProvider, 'seek', clamped);
+    setEmbedTime(clamped);
+    revealShieldControls();
+  }, [supportsRemoteControl, embedDuration, currentProvider, revealShieldControls]);
+
+  const handleShieldMuteToggle = useCallback(() => {
+    if (!supportsRemoteControl) return;
+    const nextMuted = !embedMuted;
+    setEmbedMuted(nextMuted);
+    sendProviderCommand(iframeRef.current, currentProvider, 'volume', nextMuted ? 0 : (embedVolume || 1));
+    revealShieldControls();
+  }, [supportsRemoteControl, embedMuted, embedVolume, currentProvider, revealShieldControls]);
+
+  // Keyboard & TV remote shortcuts while Click Shield is active
+  useEffect(() => {
+    if (useNovaPlayer || !clickShieldActive || showEpisodes || showSources) return;
+    const onKeyDown = (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.code === 'KeyF') {
+        e.preventDefault();
+        toggleContainerFullscreen();
+      } else if (supportsRemoteControl && (e.code === 'Space' || e.code === 'KeyK')) {
+        e.preventDefault();
+        handleShieldPlayPause();
+      } else if (supportsRemoteControl && e.code === 'ArrowLeft') {
+        e.preventDefault();
+        handleShieldSeek(embedTime - 10);
+      } else if (supportsRemoteControl && e.code === 'ArrowRight') {
+        e.preventDefault();
+        handleShieldSeek(embedTime + 10);
+      } else if (supportsRemoteControl && e.code === 'KeyM') {
+        e.preventDefault();
+        handleShieldMuteToggle();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    useNovaPlayer,
+    clickShieldActive,
+    showEpisodes,
+    showSources,
+    supportsRemoteControl,
+    embedTime,
+    toggleContainerFullscreen,
+    handleShieldPlayPause,
+    handleShieldSeek,
+    handleShieldMuteToggle,
   ]);
 
   const handleNovaError = useCallback((err) => {
@@ -1368,24 +1529,64 @@ export default function VideoPlayer() {
             </div>
           )}
 
-          {/* Source selector + Popup Blocker + quick Next Source switch */}
+          {/* Source selector + Popup Protection + NOVA Fullscreen + Next Source */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, position: 'relative' }} onClick={(e) => e.stopPropagation()}>
             {!isDirectStream && (
               <button
                 type="button"
-                aria-label={isPopupBlockerActive ? 'Popup blocker enabled — click to allow popups for this source' : 'Popup blocker disabled — click to block new-tab ads'}
-                aria-pressed={isPopupBlockerActive}
-                title={isPopupBlockerActive ? 'Popup Blocker ON (blocks new-tab ads). Click to disable if this source refuses sandbox.' : 'Popup Blocker OFF for this source. Click to block new-tab ads.'}
+                aria-label={
+                  currentProvider?.capabilities?.supportsSandbox
+                    ? (isPopupBlockerActive ? 'Sandbox popup blocker ON — click to disable' : 'Sandbox popup blocker OFF — click to enable')
+                    : (clickShieldActive ? 'Click Shield ON (popups blocked) — click to unlock embed menu' : 'Click Shield OFF — click to lock screen against popups')
+                }
+                aria-pressed={isShieldProtecting}
+                title={
+                  currentProvider?.capabilities?.supportsSandbox
+                    ? (isPopupBlockerActive ? 'Popup Blocker ON (native sandbox blocks new-tab ads)' : 'Popup Blocker OFF')
+                    : (clickShieldActive ? 'Click Shield ON — blocks new-tab popups without sandbox. Click to unlock embed menu.' : 'Lock Click Shield over player to block accidental new-tab popups')
+                }
                 className="nova-player-btn nova-player-top-btn"
-                onClick={togglePopupBlockerForCurrentSource}
+                onClick={() => {
+                  if (currentProvider?.capabilities?.supportsSandbox) {
+                    togglePopupBlockerForCurrentSource();
+                  } else {
+                    setClickShieldActive((prev) => {
+                      const next = !prev;
+                      setShowShieldControls(true);
+                      showSwitchNotice(
+                        next
+                          ? (supportsRemoteControl ? 'Click Shield ON — popups blocked via NOVA remote' : 'Click Shield LOCKED — taps blocked')
+                          : 'Embed unlocked — tap Shield to re-lock after play'
+                      );
+                      return next;
+                    });
+                  }
+                }}
                 style={{
-                  background: isPopupBlockerActive ? 'rgba(70,211,105,0.16)' : 'rgba(255,255,255,0.08)',
-                  borderColor: isPopupBlockerActive ? 'rgba(70,211,105,0.42)' : 'rgba(255,255,255,0.1)',
-                  color: isPopupBlockerActive ? '#7cf09a' : 'rgba(255,255,255,0.72)',
+                  background: isShieldProtecting ? 'rgba(70,211,105,0.16)' : 'rgba(255,255,255,0.08)',
+                  borderColor: isShieldProtecting ? 'rgba(70,211,105,0.42)' : 'rgba(255,255,255,0.1)',
+                  color: isShieldProtecting ? '#7cf09a' : 'rgba(255,255,255,0.72)',
                 }}
               >
-                {isPopupBlockerActive ? <ShieldCheck size={15} /> : <ShieldOff size={15} />}
-                <span className="nova-hide-sm">{isPopupBlockerActive ? 'No Popups' : 'Popups'}</span>
+                {isShieldProtecting ? <ShieldCheck size={15} /> : <ShieldOff size={15} />}
+                <span className="nova-hide-sm">
+                  {currentProvider?.capabilities?.supportsSandbox
+                    ? (isPopupBlockerActive ? 'No Popups' : 'Popups')
+                    : (clickShieldActive ? 'Shield ON' : 'Shield')}
+                </span>
+              </button>
+            )}
+
+            {!isDirectStream && (
+              <button
+                type="button"
+                aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen (NOVA)'}
+                title={isFullscreen ? 'Exit fullscreen (F)' : 'NOVA Fullscreen — avoids iframe fullscreen ad traps'}
+                className="nova-player-btn nova-player-top-btn"
+                onClick={toggleContainerFullscreen}
+                style={{ padding: 0, width: 38 }}
+              >
+                {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
               </button>
             )}
 
@@ -1505,9 +1706,13 @@ export default function VideoPlayer() {
                         <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {p.name}
                         </span>
-                        {p.capabilities?.supportsSandbox && (
+                        {(p.capabilities?.supportsSandbox || p.capabilities?.remoteControl) && (
                           <span
-                            title="Blocks new-tab popups natively"
+                            title={
+                              p.capabilities?.supportsSandbox
+                                ? 'Blocks new-tab popups natively via sandbox'
+                                : 'Blocks click popups via NOVA Click Shield remote'
+                            }
                             style={{
                               fontSize: 9.5,
                               fontWeight: 700,
@@ -1518,7 +1723,7 @@ export default function VideoPlayer() {
                               flexShrink: 0,
                             }}
                           >
-                            No Popups
+                            {p.capabilities?.supportsSandbox ? 'No Popups' : 'Shield'}
                           </span>
                         )}
                         <span style={{ fontSize: 10, color: THEME.textMuted, flexShrink: 0 }}>
@@ -2061,6 +2266,7 @@ export default function VideoPlayer() {
             </div>
           )}
           <iframe
+            ref={iframeRef}
             src={embedUrl}
             sandbox={embedSandboxAttr}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
@@ -2078,6 +2284,158 @@ export default function VideoPlayer() {
               }
             }}
           />
+          {clickShieldActive && !isDirectStream && (
+            <div
+              onPointerMove={revealShieldControls}
+              onClick={() => {
+                if (supportsRemoteControl) {
+                  handleShieldPlayPause();
+                } else {
+                  revealShieldControls();
+                }
+                revealTopBar();
+              }}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                zIndex: 12,
+                cursor: showShieldControls ? 'pointer' : 'none',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'flex-end',
+                background: 'transparent',
+              }}
+            >
+              <motion.div
+                initial={false}
+                animate={{ opacity: showShieldControls ? 1 : 0, y: showShieldControls ? 0 : 14 }}
+                transition={{ duration: 0.18 }}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  pointerEvents: showShieldControls ? 'auto' : 'none',
+                  padding: '28px max(16px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left))',
+                  background: 'linear-gradient(0deg, rgba(8,8,16,0.92) 0%, rgba(8,8,16,0.55) 65%, transparent 100%)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                {supportsRemoteControl && embedDuration > 0 && (
+                  <div
+                    role="slider"
+                    aria-label="Seek timeline"
+                    aria-valuemin={0}
+                    aria-valuemax={Math.floor(embedDuration)}
+                    aria-valuenow={Math.floor(embedTime)}
+                    tabIndex={0}
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                      handleShieldSeek(ratio * embedDuration);
+                    }}
+                    style={{
+                      width: '100%',
+                      height: 14,
+                      display: 'flex',
+                      alignItems: 'center',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ width: '100%', height: 5, borderRadius: 999, background: 'rgba(255,255,255,0.22)', overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${Math.min(100, Math.max(0, (embedTime / embedDuration) * 100))}%`,
+                          height: '100%',
+                          background: THEME.primary,
+                          borderRadius: 999,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {supportsRemoteControl && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={embedPlaying ? 'Pause' : 'Play'}
+                        className="nova-player-btn nova-player-top-btn"
+                        onClick={handleShieldPlayPause}
+                        style={{ background: THEME.primary, borderColor: THEME.primary, padding: '0 14px' }}
+                      >
+                        {embedPlaying ? <Pause size={16} fill="#fff" /> : <Play size={16} fill="#fff" />}
+                        <span>{embedPlaying ? 'Pause' : 'Play'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Rewind 10 seconds"
+                        className="nova-player-btn nova-player-top-btn"
+                        onClick={() => handleShieldSeek(embedTime - 10)}
+                        style={{ padding: '0 10px' }}
+                      >
+                        <RotateCcw size={15} />
+                        <span className="nova-hide-xs">10s</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Forward 10 seconds"
+                        className="nova-player-btn nova-player-top-btn"
+                        onClick={() => handleShieldSeek(embedTime + 10)}
+                        style={{ padding: '0 10px' }}
+                      >
+                        <RotateCw size={15} />
+                        <span className="nova-hide-xs">10s</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={embedMuted ? 'Unmute' : 'Mute'}
+                        className="nova-player-btn nova-player-top-btn"
+                        onClick={handleShieldMuteToggle}
+                        style={{ padding: 0, width: 38 }}
+                      >
+                        {embedMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                      </button>
+                      {embedDuration > 0 && (
+                        <span style={{ fontSize: 12.5, color: THEME.textSec, fontFamily: 'DM Mono, monospace', marginLeft: 4 }}>
+                          {Math.floor(embedTime / 60)}:{String(Math.floor(embedTime % 60)).padStart(2, '0')} / {Math.floor(embedDuration / 60)}:{String(Math.floor(embedDuration % 60)).padStart(2, '0')}
+                        </span>
+                      )}
+                    </>
+                  )}
+
+                  {!supportsRemoteControl && (
+                    <span style={{ fontSize: 12.5, color: '#7cf09a', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <Lock size={14} /> Click Shield Locked — taps cannot open ad tabs
+                    </span>
+                  )}
+
+                  <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="nova-player-btn nova-player-top-btn"
+                      onClick={() => {
+                        setClickShieldActive(false);
+                        showSwitchNotice('Embed controls unlocked — tap Shield in top bar to re-lock');
+                      }}
+                    >
+                      <Unlock size={14} />
+                      <span>Unlock Embed</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                      className="nova-player-btn nova-player-top-btn"
+                      onClick={toggleContainerFullscreen}
+                      style={{ padding: 0, width: 38 }}
+                    >
+                      {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            </div>
+          )}
         </motion.div>
       </AnimatePresence>
     );
