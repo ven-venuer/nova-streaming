@@ -356,10 +356,37 @@ export default async function handler(req, res) {
       };
     });
 
+    const failedRequests = [];
+    const consoleErrors = [];
+    const requestUrls = [];
+    let gotoStatus = null;
+
+    page.on('requestfailed', (request) => {
+      if (failedRequests.length < 12) {
+        failedRequests.push({
+          url: request.url().slice(0, 240),
+          error: request.failure()?.errorText ?? 'unknown',
+        });
+      }
+    });
+    page.on('console', (message) => {
+      if (message.type() === 'error' && consoleErrors.length < 8) {
+        consoleErrors.push(message.text().slice(0, 240));
+      }
+    });
+    page.on('pageerror', (error) => {
+      if (consoleErrors.length < 8) {
+        consoleErrors.push((error?.message ?? String(error)).slice(0, 240));
+      }
+    });
+
     page.on('request', (request) => {
       requestCount += 1;
       const timestamp = new Date().toISOString();
       requestTimestamps.set(request, timestamp);
+      if (requestUrls.length < 30) {
+        requestUrls.push(`${request.method()} ${request.url().slice(0, 240)}`);
+      }
 
       if (matchesManifestRequest(request)) {
         resolveManifest({ manifestUrl: request.url(), timestamp });
@@ -392,10 +419,11 @@ export default async function handler(req, res) {
 
     let gotoError = null;
     try {
-      await page.goto(targetUrl, {
+      const navigationResponse = await page.goto(targetUrl, {
         waitUntil: 'domcontentloaded',
         timeout: Math.min(timeoutMs, 25000),
       });
+      gotoStatus = navigationResponse?.status() ?? null;
     } catch (err) {
       gotoError = err instanceof Error ? err.message : String(err);
       // Page may still have issued manifest requests even if navigation timed out
@@ -449,8 +477,12 @@ export default async function handler(req, res) {
           clicked,
           requestCount,
           gotoError,
+          gotoStatus,
           frameUrls,
           bodyText,
+          failedRequests,
+          consoleErrors,
+          requestUrls,
         },
       });
     }
