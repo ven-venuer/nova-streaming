@@ -359,6 +359,7 @@ export default async function handler(req, res) {
     const failedRequests = [];
     const consoleErrors = [];
     const requestUrls = [];
+    const responseLog = [];
     let gotoStatus = null;
 
     page.on('requestfailed', (request) => {
@@ -384,7 +385,7 @@ export default async function handler(req, res) {
       requestCount += 1;
       const timestamp = new Date().toISOString();
       requestTimestamps.set(request, timestamp);
-      if (requestUrls.length < 30) {
+      if (requestUrls.length < 80) {
         requestUrls.push(`${request.method()} ${request.url().slice(0, 240)}`);
       }
 
@@ -394,6 +395,10 @@ export default async function handler(req, res) {
     });
 
     page.on('response', (response) => {
+      if (responseLog.length < 80) {
+        responseLog.push(`${response.status()} ${response.url().slice(0, 240)}`);
+      }
+
       if (matchesManifestResponse(response)) {
         const timestamp =
           requestTimestamps.get(response.request()) ?? new Date().toISOString();
@@ -483,6 +488,7 @@ export default async function handler(req, res) {
           failedRequests,
           consoleErrors,
           requestUrls,
+          responseLog,
         },
       });
     }
