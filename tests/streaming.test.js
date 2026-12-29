@@ -132,7 +132,7 @@ describe('URL parsing, validation, and stream format detection', () => {
 describe('Provider URL building and provider-specific compatibility', () => {
   it('preserves exact provider roster order with Cinesrc first', () => {
     const embedIds = STREAM_PROVIDERS.filter((p) => p.mode === 'embed').map((p) => p.id);
-    assert.deepEqual(embedIds, ['cinesrc', 'vidnest', 'vidlink', 'vidly', 'vidbolt']);
+    assert.deepEqual(embedIds, ['cinesrc', 'vidnest', 'vidlink', 'vidly', 'vidbolt', 'bingeapi']);
   });
 
   it('builds Cinesrc movie and TV embed URLs with documented query parameters', () => {
@@ -345,6 +345,24 @@ describe('Provider URL building and provider-specific compatibility', () => {
 
     // Rejects IMDb ID on Vidbolt movie/tv
     assert.equal(buildProviderEmbedUrl('vidbolt', { id: 'tt0944947', type: 'tv', season: 1, episode: 1 }), null);
+  });
+
+  it('builds BingeAPI movie and TV embed URLs (backup embed-only provider)', () => {
+    assert.equal(
+      buildProviderEmbedUrl('bingeapi', { id: 550, type: 'movie' }),
+      'https://bingeapi.st/embed/movie/550'
+    );
+    assert.equal(
+      buildProviderEmbedUrl('bingeapi', { id: 215803, type: 'tv', season: 1, episode: 1 }, { autoPlay: true, color: '#e84335' }),
+      'https://bingeapi.st/embed/tv/215803/1/1?color=e84335&autoplay=1'
+    );
+
+    // Anime and IMDb IDs unsupported; provider is embed-only backup (no direct mode)
+    assert.equal(buildProviderEmbedUrl('bingeapi', { anilistId: 16498, type: 'anime', episode: 1 }), null);
+    assert.equal(buildProviderEmbedUrl('bingeapi', { id: 'tt0944947', type: 'tv', season: 1, episode: 1 }), null);
+    const bingeapi = STREAM_PROVIDERS.find((p) => p.id === 'bingeapi');
+    assert.equal(bingeapi.mode, 'embed');
+    assert.equal(bingeapi.priority, 60);
   });
 
   it('builds sandbox attribute for sandbox-compatible providers (Cinesrc) and avoids breaking sandbox-rejecting providers by default', () => {

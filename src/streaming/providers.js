@@ -81,6 +81,7 @@ const VIDNEST_TV_ONLY_CONTROLS = new Set(['prevepisode', 'nextepisode']);
  *   3. Vidlink (https://vidlink.pro/)
  *   4. Vidly (https://vidly.pro/)
  *   5. Vidbolt (https://vidbolt.xyz/)
+ *   6. BingeAPI (https://bingeapi.st/) — backup embed only, no extraction
  *
  * - `mode`: 'direct' (resolved to HLS/MP4 for NovaPlayer) or 'embed' (iframe)
  * - `authorized`: true for first-party/authorized direct stream endpoints
@@ -201,6 +202,28 @@ export const STREAM_PROVIDERS = [
       postMessageEvents: true,
       supportsSandbox: false,
       remoteControl: true,
+    },
+  },
+  {
+    id: 'bingeapi',
+    name: 'BingeAPI',
+    shortName: 'BingeAPI',
+    website: 'https://bingeapi.st/',
+    base: 'https://bingeapi.st',
+    mode: 'embed',
+    authorized: false,
+    priority: 60,
+    timeoutMs: 12000,
+    origins: ['https://bingeapi.st'],
+    capabilities: {
+      movies: true,
+      tv: true,
+      anime: false,
+      resumeTime: false,
+      subtitles: false,
+      autoNext: false,
+      postMessageEvents: false,
+      supportsSandbox: false,
     },
   },
   {
@@ -652,6 +675,37 @@ export function buildProviderEmbedUrl(providerId, mediaInput, options = {}) {
 
       const query = params.toString();
       rawUrl = query ? `https://vidbolt.xyz${path}?${query}` : `https://vidbolt.xyz${path}`;
+      break;
+    }
+
+    case 'bingeapi': {
+      let path = null;
+      if (media.type === 'movie') {
+        if (!media.tmdbId) return null;
+        path = `/embed/movie/${encodeURIComponent(media.tmdbId)}`;
+      } else if (media.type === 'tv') {
+        if (!media.tmdbId || !season || !episode) return null;
+        path = `/embed/tv/${encodeURIComponent(media.tmdbId)}/${season}/${episode}`;
+      } else {
+        return null;
+      }
+
+      const params = new URLSearchParams();
+      const rawColor = typeof (options.color ?? options.primaryColor ?? options.theme) === 'string'
+        ? (options.color ?? options.primaryColor ?? options.theme).trim().replace(/^#/, '')
+        : '';
+      if (/^[0-9a-fA-F]{6}$/.test(rawColor)) {
+        params.set('color', rawColor);
+      }
+      if (typeof options.autoPlay === 'boolean') {
+        params.set('autoplay', options.autoPlay ? '1' : '0');
+      }
+      if (typeof options.title === 'boolean') {
+        params.set('title', options.title ? '1' : '0');
+      }
+
+      const query = params.toString();
+      rawUrl = query ? `https://bingeapi.st${path}?${query}` : `https://bingeapi.st${path}`;
       break;
     }
 
