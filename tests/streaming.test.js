@@ -1018,7 +1018,7 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].pathname, '/api/hls');
     assert.ok(calls[0].searchParams.get('url').includes('cinesrc.st'));
-    assert.equal(calls[0].searchParams.get('timeout'), '12000');
+    assert.equal(calls[0].searchParams.get('timeout'), '20000');
 
     // Cached: second request does not hit the resolver again
     const res2 = await fetch(`${baseUrl}/api/stream-source?tmdbId=991001&type=movie`);

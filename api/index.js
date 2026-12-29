@@ -869,8 +869,8 @@ async function extractNativeStream({ id, mediaType, season, episode }) {
   for (const embedUrl of embedCandidates) {
     try {
       const response = await fetch(
-        `${resolver}/api/hls?url=${encodeURIComponent(embedUrl)}&autoClick=true&timeout=12000`,
-        { signal: AbortSignal.timeout(15000) }
+        `${resolver}/api/hls?url=${encodeURIComponent(embedUrl)}&autoClick=true&timeout=20000`,
+        { signal: AbortSignal.timeout(35000) }
       );
       if (!response.ok) continue;
       const data = await response.json();

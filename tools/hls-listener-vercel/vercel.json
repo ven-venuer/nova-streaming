@@ -4,10 +4,6 @@
     "api/hls.js": {
       "maxDuration": 60,
       "memory": 2048
-    },
-    "api/env.js": {
-      "maxDuration": 30,
-      "memory": 2048
     }
   }
 }
