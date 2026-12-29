@@ -308,7 +308,7 @@ async function launchBrowser() {
   return playwrightChromium.launch({
     headless: true,
     executablePath,
-    args: chromiumArgs,
+    args: [...chromiumArgs, '--disable-blink-features=AutomationControlled'],
   });
 }
 
@@ -338,7 +338,12 @@ export default async function handler(req, res) {
   let browser;
   try {
     browser = await launchBrowser();
-    const context = await browser.newContext();
+    const context = await browser.newContext({
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      viewport: { width: 1920, height: 1080 },
+      locale: 'en-US',
+    });
     const page = await context.newPage();
 
     const requestTimestamps = new WeakMap();
