@@ -496,6 +496,41 @@ export default async function handler(req, res) {
       resolveManifest(null);
     }, timeoutMs);
 
+    const blockedHosts = [
+      'a.cineflix.st',
+      'a2.cineflix.st',
+      'usrpubtrk.com',
+      'adexchangerapid.com',
+      'www.google-analytics.com',
+      'www.googletagmanager.com',
+      'static.cloudflareinsights.com',
+      'api.theintrodb.org',
+      'sub.wyzie.io',
+      'sub.vdrk.site',
+      'takeinternet.com',
+      'doubleclick.net',
+      'googlesyndication.com',
+    ];
+    await page.route('**/*', (route) => {
+      const request = route.request();
+      let hostname = '';
+      try {
+        hostname = new URL(request.url()).hostname.toLowerCase();
+      } catch {
+        hostname = '';
+      }
+      const blockedHost = blockedHosts.some(
+        (host) => hostname === host || hostname.endsWith(`.${host}`),
+      );
+      const isManifestLike = /\.m3u8($|\?|#)/i.test(request.url());
+      const blockedType = !isManifestLike && ['image', 'font', 'media'].includes(request.resourceType());
+      if (blockedHost || blockedType) {
+        void route.abort().catch(() => {});
+      } else {
+        void route.continue().catch(() => {});
+      }
+    });
+
     console.log('[hls] navigating');
     let gotoError = null;
     try {
