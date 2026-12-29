@@ -75,19 +75,41 @@ const VIDNEST_TV_ONLY_CONTROLS = new Set(['prevepisode', 'nextepisode']);
 
 /**
  * Declarative provider registry.
- * Roster order for embed providers:
- *   1. Cinesrc / Vidcore (https://cinesrc.st/)
- *   2. Vidnest (https://vidnest.fun/)
- *   3. Vidlink (https://vidlink.pro/)
- *   4. Vidly (https://vidly.pro/)
- *   5. Vidbolt (https://vidbolt.xyz/)
- *   6. BingeAPI (https://bingeapi.st/) — backup embed + extraction fallback
+ * Overall source order:
+ *   1. NOVA Native (direct HLS)
+ *   2. Cinesrc / Vidcore (https://cinesrc.st/)
+ *   3. BingeAPI (https://bingeapi.st/)
+ *   4. Vidnest (https://vidnest.fun/)
+ *   5. Vidlink (https://vidlink.pro/)
+ *   6. Vidly (https://vidly.pro/)
+ *   7. Vidbolt (https://vidbolt.xyz/)
  *
  * - `mode`: 'direct' (resolved to HLS/MP4 for NovaPlayer) or 'embed' (iframe)
  * - `authorized`: true for first-party/authorized direct stream endpoints
  * - `origins`: allowed postMessage origins for embed providers
  */
 export const STREAM_PROVIDERS = [
+  {
+    id: 'nova_native',
+    name: 'NOVA Native (HLS)',
+    shortName: 'NOVA Native',
+    base: 'internal',
+    mode: 'direct',
+    authorized: true,
+    priority: 5,
+    timeoutMs: 35000,
+    origins: [],
+    capabilities: {
+      movies: true,
+      tv: true,
+      resumeTime: true,
+      subtitles: true,
+      autoNext: true,
+      postMessageEvents: false,
+      hls: true,
+      mp4: true,
+    },
+  },
   {
     id: 'cinesrc',
     name: 'Cinesrc',
@@ -109,6 +131,28 @@ export const STREAM_PROVIDERS = [
       errorEvents: true,
       supportsSandbox: true,
       remoteControl: true,
+    },
+  },
+  {
+    id: 'bingeapi',
+    name: 'BingeAPI',
+    shortName: 'BingeAPI',
+    website: 'https://bingeapi.st/',
+    base: 'https://bingeapi.st',
+    mode: 'embed',
+    authorized: false,
+    priority: 15,
+    timeoutMs: 12000,
+    origins: ['https://bingeapi.st'],
+    capabilities: {
+      movies: true,
+      tv: true,
+      anime: false,
+      resumeTime: false,
+      subtitles: false,
+      autoNext: false,
+      postMessageEvents: false,
+      supportsSandbox: false,
     },
   },
   {
@@ -202,49 +246,6 @@ export const STREAM_PROVIDERS = [
       postMessageEvents: true,
       supportsSandbox: false,
       remoteControl: true,
-    },
-  },
-  {
-    id: 'bingeapi',
-    name: 'BingeAPI',
-    shortName: 'BingeAPI',
-    website: 'https://bingeapi.st/',
-    base: 'https://bingeapi.st',
-    mode: 'embed',
-    authorized: false,
-    priority: 60,
-    timeoutMs: 12000,
-    origins: ['https://bingeapi.st'],
-    capabilities: {
-      movies: true,
-      tv: true,
-      anime: false,
-      resumeTime: false,
-      subtitles: false,
-      autoNext: false,
-      postMessageEvents: false,
-      supportsSandbox: false,
-    },
-  },
-  {
-    id: 'nova_native',
-    name: 'NOVA Native (HLS)',
-    shortName: 'NOVA Native',
-    base: 'internal',
-    mode: 'direct',
-    authorized: true,
-    priority: 90,
-    timeoutMs: 35000,
-    origins: [],
-    capabilities: {
-      movies: true,
-      tv: true,
-      resumeTime: true,
-      subtitles: true,
-      autoNext: true,
-      postMessageEvents: false,
-      hls: true,
-      mp4: true,
     },
   },
 ];

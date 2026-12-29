@@ -862,18 +862,18 @@ async function extractNativeStream({ id, mediaType, season, episode }) {
     episode: mediaType === 'tv' ? episode : undefined,
   };
   const embedCandidates = [
-    buildProviderEmbedUrl('cinesrc', media, { autoPlay: true, muted: true }),
-    buildProviderEmbedUrl('vidnest', media),
-    buildProviderEmbedUrl('bingeapi', media, { autoPlay: true }),
-  ].filter(Boolean);
+    { url: buildProviderEmbedUrl('cinesrc', media, { autoPlay: true, muted: true }), timeoutMs: 20000 },
+    { url: buildProviderEmbedUrl('bingeapi', media, { autoPlay: true }), timeoutMs: 12000 },
+    { url: buildProviderEmbedUrl('vidnest', media), timeoutMs: 20000 },
+  ].filter((candidate) => candidate.url);
 
   const extractionStartedAt = Date.now();
-  for (const embedUrl of embedCandidates) {
+  for (const { url: embedUrl, timeoutMs } of embedCandidates) {
     if (Date.now() - extractionStartedAt > 40000) break;
     try {
       const response = await fetch(
-        `${resolver}/api/hls?url=${encodeURIComponent(embedUrl)}&autoClick=true&timeout=20000`,
-        { signal: AbortSignal.timeout(35000) }
+        `${resolver}/api/hls?url=${encodeURIComponent(embedUrl)}&autoClick=true&timeout=${timeoutMs}`,
+        { signal: AbortSignal.timeout(timeoutMs + 15000) }
       );
       if (!response.ok) continue;
       const data = await response.json();

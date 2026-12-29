@@ -132,7 +132,7 @@ describe('URL parsing, validation, and stream format detection', () => {
 describe('Provider URL building and provider-specific compatibility', () => {
   it('preserves exact provider roster order with Cinesrc first', () => {
     const embedIds = STREAM_PROVIDERS.filter((p) => p.mode === 'embed').map((p) => p.id);
-    assert.deepEqual(embedIds, ['cinesrc', 'vidnest', 'vidlink', 'vidly', 'vidbolt', 'bingeapi']);
+    assert.deepEqual(embedIds, ['cinesrc', 'bingeapi', 'vidnest', 'vidlink', 'vidly', 'vidbolt']);
   });
 
   it('builds Cinesrc movie and TV embed URLs with documented query parameters', () => {
@@ -362,7 +362,7 @@ describe('Provider URL building and provider-specific compatibility', () => {
     assert.equal(buildProviderEmbedUrl('bingeapi', { id: 'tt0944947', type: 'tv', season: 1, episode: 1 }), null);
     const bingeapi = STREAM_PROVIDERS.find((p) => p.id === 'bingeapi');
     assert.equal(bingeapi.mode, 'embed');
-    assert.equal(bingeapi.priority, 60);
+    assert.equal(bingeapi.priority, 15);
   });
 
   it('builds sandbox attribute for sandbox-compatible providers (Cinesrc) and avoids breaking sandbox-rejecting providers by default', () => {
@@ -440,6 +440,20 @@ describe('Source selection, provider failures, failover, and recovery', () => {
       },
     });
     assert.equal(chosen, 'nova_native');
+  });
+
+  it('defaults to nova_native first, then cinesrc when nova_native is unavailable', () => {
+    const monitor = new SourceAvailabilityMonitor({ persist: false });
+    const media = { id: 550, type: 'movie' };
+
+    // No inline source, no explicit preference: ad-free NOVA Native first
+    assert.equal(selectInitialProvider({ providers: STREAM_PROVIDERS, monitor, media }), 'nova_native');
+
+    // Two failures trip the circuit breaker -> default embed (Cinesrc) second
+    monitor.recordFailure('nova_native', 'extraction failed');
+    monitor.recordFailure('nova_native', 'extraction failed');
+    assert.equal(monitor.getHealth('nova_native').status, 'unavailable');
+    assert.equal(selectInitialProvider({ providers: STREAM_PROVIDERS, monitor, media }), 'cinesrc');
   });
 
   it('resolves inline authorized direct stream without network call', async () => {
@@ -1053,13 +1067,13 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     assert.equal(calls.length, 2);
   });
 
-  it('falls back from Cinesrc to Vidnest when the first extraction fails', async () => {
+  it('falls back from Cinesrc through BingeAPI to Vidnest when earlier extractions fail', async () => {
     const calls = [];
     await startResolver((req, res) => {
       const u = new URL(req.url, 'http://127.0.0.1');
       calls.push(u);
       const embed = u.searchParams.get('url') || '';
-      if (embed.includes('cinesrc.st')) {
+      if (embed.includes('cinesrc.st') || embed.includes('bingeapi.st')) {
         res.writeHead(502, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ success: false }));
         return;
@@ -1077,9 +1091,10 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
       body.url,
       `/api/hls-proxy?url=${encodeURIComponent('https://cdn.example.com/hls/vidnest-master.m3u8')}`
     );
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
     assert.ok(calls[0].searchParams.get('url').includes('cinesrc.st'));
-    assert.ok(calls[1].searchParams.get('url').includes('vidnest.fun'));
+    assert.ok(calls[1].searchParams.get('url').includes('bingeapi.st'));
+    assert.ok(calls[2].searchParams.get('url').includes('vidnest.fun'));
   });
 
   it('returns structured 404 when every extraction candidate fails', async () => {
@@ -1097,10 +1112,10 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     assert.equal(body.success, false);
     assert.equal(body.code, 'NO_AUTHORIZED_SOURCE');
     assert.equal(calls.length, 3);
-    assert.ok(calls[2].searchParams.get('url').includes('bingeapi.st'));
+    assert.ok(calls[2].searchParams.get('url').includes('vidnest.fun'));
   });
 
-  it('falls back to BingeAPI when Cinesrc and Vidnest extraction fail', async () => {
+  it('falls back to BingeAPI when Cinesrc extraction fails', async () => {
     const calls = [];
     await startResolver((req, res) => {
       const u = new URL(req.url, 'http://127.0.0.1');
@@ -1124,7 +1139,7 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
       body.url,
       `/api/hls-proxy?url=${encodeURIComponent('https://cdn.example.com/hls/bingeapi-master.m3u8')}`
     );
-    assert.equal(calls.length, 3);
-    assert.ok(calls[2].searchParams.get('url').includes('bingeapi.st'));
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1].searchParams.get('url').includes('bingeapi.st'));
   });
 });

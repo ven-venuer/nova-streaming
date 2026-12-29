@@ -20,7 +20,8 @@ import { sourceMonitor as defaultMonitor } from './sourceMonitor.js';
  * 1. Explicit inline authorized direct source on the media item (uses nova_native)
  * 2. Deep-link or user-preferred provider (if compatible and not unavailable)
  * 3. Watch-history provider (if compatible and not unavailable)
- * 4. Highest-ranked healthy/available provider (defaulting to DEFAULT_EMBED_PROVIDER_ID if all unknown)
+ * 4. NOVA Native direct HLS (ad-free) when available
+ * 5. Highest-ranked healthy/available embed provider (defaulting to DEFAULT_EMBED_PROVIDER_ID if all unknown)
  */
 export function selectInitialProvider({
   providers = STREAM_PROVIDERS,
@@ -56,8 +57,12 @@ export function selectInitialProvider({
     }
   }
 
-  // Prefer embed providers by default when no inline direct source exists,
-  // unless a direct provider is already verified healthy.
+  // Default to ad-free NOVA Native direct HLS first when available;
+  // ranked embed providers below are the fallback order.
+  const defaultNativeProvider = compatible.find((p) => p.id === 'nova_native');
+  if (defaultNativeProvider && monitor.isAvailable(defaultNativeProvider.id)) {
+    return defaultNativeProvider.id;
+  }
   const ranked = monitor.rankProviders(compatible, {
     preferredProviderId: DEFAULT_EMBED_PROVIDER_ID,
   });
