@@ -56,6 +56,21 @@ export default function DetailModal({ item: propItem }) {
   const resumeEntryRef = useRef(resumeEntry);
   resumeEntryRef.current = resumeEntry;
 
+  // Warm the NOVA Native resolver while the user browses details, so pressing
+  // play starts instantly instead of waiting on extraction + subtitle lookup.
+  useEffect(() => {
+    if (!itemId || !item?.type) return undefined;
+    const params = new URLSearchParams({ tmdbId: String(itemId), type: item.type });
+    if (item.type === 'tv') {
+      params.set('season', String(resumeEntry?.season || selectedSeason || 1));
+      params.set('episode', String(resumeEntry?.episode || 1));
+    }
+    // Intentionally not aborted on cleanup: the server-side extraction should
+    // finish warming the cache even if the user keeps browsing.
+    fetch(`/api/stream-source?${params.toString()}`).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [itemId, item?.type, selectedSeason, resumeEntry?.season, resumeEntry?.episode]);
+
   // Focus close button on mount for keyboard/TV accessibility
   useEffect(() => {
     const focusTimer = setTimeout(() => {

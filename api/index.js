@@ -889,6 +889,42 @@ async function extractNativeStream({ id, mediaType, season, episode }) {
   return null;
 }
 
+// ── Persistent cache for extracted streams (survives serverless cold starts) ──
+const PERSISTENT_STREAM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function getPersistentStreamCache(cacheKey) {
+  const db = await dbResolver();
+  const doc = await db.collection('extracted_streams').findOne({ _id: cacheKey });
+  if (!doc || typeof doc.manifestUrl !== 'string') return null;
+  if (Date.now() - Number(doc.fetchedAt || 0) > PERSISTENT_STREAM_TTL_MS) return null;
+  return doc;
+}
+
+async function setPersistentStreamCache(cacheKey, manifestUrl, subtitles) {
+  const db = await dbResolver();
+  await db.collection('extracted_streams').updateOne(
+    { _id: cacheKey },
+    { $set: { manifestUrl, subtitles: Array.isArray(subtitles) ? subtitles : [], fetchedAt: Date.now() } },
+    { upsert: true },
+  );
+}
+
+async function verifyManifestUrl(manifestUrl) {
+  try {
+    const response = await fetch(manifestUrl, {
+      headers: { Accept: 'application/vnd.apple.mpegurl, text/plain, */*' },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!response.ok) return false;
+    const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('mpegurl')) return true;
+    const text = await response.text();
+    return text.trimStart().startsWith('#EXTM3U');
+  } catch {
+    return false;
+  }
+}
+
 // ── Subtitles for extracted (NOVA Native) streams ──
 // Cinesrc's embed player searches its subtitles API (OpenSubtitles-backed,
 // files hosted on subs.bright67.online). The same search works server-side
@@ -1092,6 +1128,37 @@ app.get('/api/stream-source', async (req, res) => {
       });
     }
 
+    const streamCacheKey = mediaType === 'tv' ? `tv:${id}:s${sNum}:e${eNum}` : `movie:${id}`;
+
+    // Persistent (instance-independent) cache: repeat plays skip extraction.
+    const persistedStream = await getPersistentStreamCache(streamCacheKey).catch(() => null);
+    if (persistedStream?.manifestUrl && (await verifyManifestUrl(persistedStream.manifestUrl))) {
+      extractedStreamCache.set(streamCacheKey, {
+        manifestUrl: persistedStream.manifestUrl,
+        fetchedAt: Date.now(),
+      });
+      const subtitles = persistedStream.subtitles?.length
+        ? persistedStream.subtitles
+        : await fetchTitleSubtitles({ id, mediaType, season: sNum, episode: eNum });
+      return res.json({
+        success: true,
+        provider: 'nova_native',
+        authorized: false,
+        url: `/api/hls-proxy?url=${encodeURIComponent(persistedStream.manifestUrl)}`,
+        format: 'hls',
+        mimeType: 'application/vnd.apple.mpegurl',
+        subtitles,
+        resolvedBy: 'hls-extraction',
+      });
+    }
+
+    // Fetch subtitles concurrently with extraction instead of after it.
+    const subtitlesPromise = fetchTitleSubtitles({
+      id,
+      mediaType,
+      season: sNum,
+      episode: eNum,
+    });
     const extractedManifestUrl = await extractNativeStream({
       id,
       mediaType,
@@ -1099,12 +1166,8 @@ app.get('/api/stream-source', async (req, res) => {
       episode: eNum,
     });
     if (extractedManifestUrl) {
-      const subtitles = await fetchTitleSubtitles({
-        id,
-        mediaType,
-        season: sNum,
-        episode: eNum,
-      });
+      const subtitles = await subtitlesPromise;
+      await setPersistentStreamCache(streamCacheKey, extractedManifestUrl, subtitles).catch(() => {});
       return res.json({
         success: true,
         provider: 'nova_native',

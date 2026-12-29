@@ -569,7 +569,7 @@ export default async function handler(req, res) {
         (host) => hostname === host || hostname.endsWith(`.${host}`),
       );
       const isManifestLike = /\.m3u8($|\?|#)/i.test(request.url());
-      const blockedType = !isManifestLike && ['image', 'font', 'media'].includes(request.resourceType());
+      const blockedType = !isManifestLike && ['image', 'font', 'media', 'stylesheet'].includes(request.resourceType());
       if (blockedHost || blockedType) {
         void route.abort().catch(() => {});
       } else {
@@ -580,7 +580,7 @@ export default async function handler(req, res) {
     let gotoError = null;
     try {
       const navigationResponse = await page.goto(targetUrl, {
-        waitUntil: 'domcontentloaded',
+        waitUntil: 'commit',
         timeout: Math.min(timeoutMs, 25000),
       });
       gotoStatus = navigationResponse?.status() ?? null;
