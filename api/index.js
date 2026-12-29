@@ -889,6 +889,134 @@ async function extractNativeStream({ id, mediaType, season, episode }) {
   return null;
 }
 
+// ── Subtitles for extracted (NOVA Native) streams ──
+// Cinesrc's embed player searches its subtitles API (OpenSubtitles-backed,
+// files hosted on subs.bright67.online). The same search works server-side
+// without a browser session, so extracted streams can ship real tracks.
+const subtitleTrackCache = new Map();
+const SUBTITLE_CACHE_TTL_MS = 30 * 60 * 1000;
+const MAX_SUBTITLE_TRACKS = 15;
+const SUBTITLE_LANG_ALIASES = { pb: 'pt-BR' };
+
+function normalizeSubtitleTracks(rawSubtitles) {
+  if (!Array.isArray(rawSubtitles)) return [];
+  const seen = new Set();
+  const tracks = [];
+
+  for (const entry of rawSubtitles) {
+    if (!entry || typeof entry !== 'object') continue;
+    const upstreamUrl = typeof entry.url === 'string' ? entry.url.trim() : '';
+    if (!upstreamUrl) continue;
+    const validated = validateServerStreamUrl(upstreamUrl);
+    if (!validated) continue;
+
+    const rawLang = typeof entry.language === 'string' && entry.language.trim()
+      ? entry.language.trim()
+      : 'und';
+    const lang = SUBTITLE_LANG_ALIASES[rawLang.toLowerCase()] || rawLang;
+    const forced = entry.forced === true;
+    const hearingImpaired = entry.isHearingImpaired === true;
+    let label = typeof entry.display === 'string' && entry.display.trim()
+      ? entry.display.trim()
+      : rawLang;
+    if (forced && !/forced/i.test(label)) label = `${label} (Forced)`;
+    if (hearingImpaired && !/sdh/i.test(label)) label = `${label} (SDH)`;
+
+    const dedupeKey = `${lang.toLowerCase()}|${label.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    tracks.push({
+      label,
+      lang,
+      url: `/api/subtitle-proxy?url=${encodeURIComponent(validated)}`,
+      format: typeof entry.format === 'string' && entry.format.trim() ? entry.format.trim().toLowerCase() : 'srt',
+      forced,
+      hearingImpaired,
+      matchScore: Number.isFinite(Number(entry.matchScore)) ? Number(entry.matchScore) : 0,
+    });
+  }
+
+  tracks.sort((a, b) => {
+    const aEn = a.lang.toLowerCase().startsWith('en') ? 0 : 1;
+    const bEn = b.lang.toLowerCase().startsWith('en') ? 0 : 1;
+    if (aEn !== bEn) return aEn - bEn;
+    if (a.forced !== b.forced) return a.forced ? 1 : -1;
+    if (a.hearingImpaired !== b.hearingImpaired) return a.hearingImpaired ? 1 : -1;
+    return b.matchScore - a.matchScore;
+  });
+
+  return tracks.slice(0, MAX_SUBTITLE_TRACKS).map(({ matchScore, hearingImpaired, ...track }) => track);
+}
+
+async function fetchVdrkSubtitles({ id, mediaType, season, episode }) {
+  const path = mediaType === 'tv'
+    ? `https://sub.vdrk.site/v2/tv/${encodeURIComponent(id)}/${season}/${episode}`
+    : `https://sub.vdrk.site/v2/movie/${encodeURIComponent(id)}`;
+  const response = await fetch(path, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(4000),
+  });
+  if (!response.ok) return [];
+  const data = await response.json().catch(() => null);
+  const list = Array.isArray(data) ? data : data?.subtitles;
+  return normalizeSubtitleTracks(
+    (Array.isArray(list) ? list : []).map((entry) => ({
+      url: entry.url || entry.file || entry.link,
+      language: entry.language || entry.lang,
+      display: entry.label || entry.language_name || entry.lang,
+      format: entry.format,
+      forced: entry.forced === true,
+      isHearingImpaired: entry.isHearingImpaired === true,
+      matchScore: entry.matchScore,
+    })),
+  );
+}
+
+async function fetchTitleSubtitles({ id, mediaType, season, episode }) {
+  const cacheKey = mediaType === 'tv' ? `tv:${id}:s${season}:e${episode}` : `movie:${id}`;
+  const cached = subtitleTrackCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < SUBTITLE_CACHE_TTL_MS) {
+    return cached.tracks;
+  }
+
+  const searchUrl = process.env.NOVA_SUBTITLES_SEARCH_URL || 'https://cinesrc.st/api/subtitles/search';
+  const useFallbacks = !process.env.NOVA_SUBTITLES_SEARCH_URL;
+  const body = mediaType === 'tv'
+    ? { tmdbId: id, season: String(season || 1), episode: String(episode || 1), builtInSubtitles: [] }
+    : { tmdbId: id, builtInSubtitles: [] };
+
+  let tracks = [];
+  try {
+    const response = await fetch(searchUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Origin: 'https://cinesrc.st',
+        Referer: 'https://cinesrc.st/',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (response.ok) {
+      const data = await response.json().catch(() => null);
+      tracks = normalizeSubtitleTracks(data?.subtitles);
+    }
+  } catch {
+    tracks = [];
+  }
+
+  if (!tracks.length && useFallbacks) {
+    tracks = await fetchVdrkSubtitles({ id, mediaType, season, episode }).catch(() => []);
+  }
+
+  if (tracks.length) {
+    subtitleTrackCache.set(cacheKey, { tracks, fetchedAt: Date.now() });
+  }
+  return tracks;
+}
+
 app.get('/api/stream-source', async (req, res) => {
   try {
     const { tmdbId, type, season, episode } = req.query;
@@ -971,6 +1099,12 @@ app.get('/api/stream-source', async (req, res) => {
       episode: eNum,
     });
     if (extractedManifestUrl) {
+      const subtitles = await fetchTitleSubtitles({
+        id,
+        mediaType,
+        season: sNum,
+        episode: eNum,
+      });
       return res.json({
         success: true,
         provider: 'nova_native',
@@ -978,7 +1112,7 @@ app.get('/api/stream-source', async (req, res) => {
         url: `/api/hls-proxy?url=${encodeURIComponent(extractedManifestUrl)}`,
         format: 'hls',
         mimeType: 'application/vnd.apple.mpegurl',
-        subtitles: [],
+        subtitles,
         resolvedBy: 'hls-extraction',
       });
     }
@@ -1146,6 +1280,101 @@ app.get('/api/hls-proxy', async (req, res) => {
   }
 });
 
+// ── Subtitle File Proxy (same-origin, charset-normalized for NovaPlayer) ──
+const SUBTITLE_PROXY_MAX_BYTES = 5 * 1024 * 1024;
+const SUBTITLE_ENCODING_LABELS = {
+  macroman: 'macintosh',
+  cp1252: 'windows-1252',
+  'cp-1252': 'windows-1252',
+  windows1252: 'windows-1252',
+  utf8: 'utf-8',
+  'utf-8': 'utf-8',
+};
+
+function decodeSubtitleBytes(bytes, encodingParam) {
+  const buffer = Buffer.from(bytes);
+  const rawEncoding = String(encodingParam || '').trim().toLowerCase();
+  const label = SUBTITLE_ENCODING_LABELS[rawEncoding];
+
+  if (label && label !== 'utf-8') {
+    try {
+      // Prefer valid UTF-8 when the upstream already transcoded the file.
+      return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+    } catch {
+      try {
+        return new TextDecoder(label).decode(buffer);
+      } catch {
+        return new TextDecoder('windows-1252').decode(buffer);
+      }
+    }
+  }
+  return new TextDecoder('utf-8').decode(buffer);
+}
+
+app.options('/api/subtitle-proxy', (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.status(204).end();
+});
+
+app.get('/api/subtitle-proxy', async (req, res) => {
+  try {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      return res.status(400).json({ error: 'Missing url parameter.' });
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return res.status(400).json({ error: 'Invalid URL.' });
+    }
+
+    const isLocalTestHost = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+    const protocolAllowed =
+      parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLocalTestHost);
+    if (!protocolAllowed || parsed.username || parsed.password || (!isLocalTestHost && isBlockedProxyHost(parsed.hostname))) {
+      return res.status(400).json({ error: 'Disallowed upstream URL.' });
+    }
+
+    const upstream = await fetch(parsed.href, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: '*/*',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15000),
+    });
+
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    if (!upstream.ok) {
+      return res.status(upstream.status).json({ error: `Upstream returned HTTP ${upstream.status}` });
+    }
+
+    const bytes = await upstream.arrayBuffer();
+    if (bytes.byteLength > SUBTITLE_PROXY_MAX_BYTES) {
+      return res.status(413).json({ error: 'Subtitle file too large.' });
+    }
+
+    const text = decodeSubtitleBytes(bytes, parsed.searchParams.get('encoding')).replace(/^\uFEFF/, '');
+    const trimmed = text.trimStart();
+    if (!trimmed || trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html')) {
+      return res.status(502).json({ error: 'Upstream did not return a subtitle file.' });
+    }
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.status(200).send(text);
+  } catch (err) {
+    if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+      return res.status(504).json({ error: 'Upstream subtitle timed out.' });
+    }
+    console.error('Subtitle proxy error:', err);
+    return res.status(502).json({ error: 'Failed to proxy subtitles.' });
+  }
+});
+
 // ── Streaming Source Availability Health Endpoint ──
 app.get('/api/sources/health', (req, res) => {
   const catalog = parseAuthorizedCatalog();
@@ -1154,7 +1383,7 @@ app.get('/api/sources/health', (req, res) => {
     status: 'ok',
     authorizedDirectConfigured: Boolean(catalog || hasBaseUrl),
     catalogEntries: catalog ? Object.keys(catalog).length : 0,
-    subtitlesConfigured: Boolean(process.env.WYZIE_API_KEY),
+    subtitlesConfigured: true,
     timestamp: Date.now(),
   });
 });

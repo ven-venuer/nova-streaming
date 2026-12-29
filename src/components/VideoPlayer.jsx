@@ -2467,7 +2467,7 @@ export default function VideoPlayer() {
             initialMuted={playerPrefs.muted}
             initialPlaybackRate={playerPrefs.playbackRate}
             initialSubtitleSize={playerPrefs.subtitleSize || 'medium'}
-            initialSubtitlesEnabled={Boolean(playerPrefs.subtitleEnabled)}
+            initialSubtitlesEnabled={Boolean(playerPrefs.subtitleEnabled) || resolvedSource.providerId === 'nova_native'}
             preferredSubtitleLang={playerPrefs.subtitleLang || 'en'}
             isTv={isTv}
             subtitles={mergedSubtitles}

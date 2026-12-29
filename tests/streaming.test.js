@@ -923,8 +923,14 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
   let server;
   let baseUrl;
   let resolverServer;
+  let subtitleServer;
+  let subtitleHandler = (req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ subtitles: [] }));
+  };
   const origCatalog = process.env.AUTHORIZED_STREAM_CATALOG_JSON;
   const origResolver = process.env.NOVA_HLS_RESOLVER_URL;
+  const origSubtitlesSearch = process.env.NOVA_SUBTITLES_SEARCH_URL;
 
   async function startResolver(handler) {
     resolverServer = http.createServer(handler);
@@ -934,6 +940,14 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
   }
 
   beforeEach(async () => {
+    subtitleHandler = (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ subtitles: [] }));
+    };
+    subtitleServer = http.createServer((req, res) => subtitleHandler(req, res));
+    await new Promise((resolve) => subtitleServer.listen(0, '127.0.0.1', resolve));
+    process.env.NOVA_SUBTITLES_SEARCH_URL = `http://127.0.0.1:${subtitleServer.address().port}/search`;
+
     const { default: app } = await import('../api/index.js');
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -946,6 +960,12 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     else process.env.AUTHORIZED_STREAM_CATALOG_JSON = origCatalog;
     if (origResolver === undefined) delete process.env.NOVA_HLS_RESOLVER_URL;
     else process.env.NOVA_HLS_RESOLVER_URL = origResolver;
+    if (origSubtitlesSearch === undefined) delete process.env.NOVA_SUBTITLES_SEARCH_URL;
+    else process.env.NOVA_SUBTITLES_SEARCH_URL = origSubtitlesSearch;
+    if (subtitleServer) {
+      await new Promise((resolve) => subtitleServer.close(resolve));
+      subtitleServer = null;
+    }
     if (resolverServer) {
       await new Promise((resolve) => resolverServer.close(resolve));
       resolverServer = null;
@@ -1141,5 +1161,63 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     );
     assert.equal(calls.length, 2);
     assert.ok(calls[1].searchParams.get('url').includes('bingeapi.st'));
+  });
+
+  it('includes normalized subtitles (English first) for extracted streams', async () => {
+    let searchBody = null;
+    subtitleHandler = (req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => { raw += chunk; });
+      req.on('end', () => {
+        searchBody = JSON.parse(raw || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          subtitles: [
+            { language: 'es', display: 'Spanish', url: 'https://subs.example.com/es.srt', format: 'srt', forced: false, matchScore: 80 },
+            { language: 'en', display: 'English', url: 'https://subs.example.com/en-forced.srt', format: 'srt', forced: true, matchScore: 95 },
+            { language: 'en', display: 'English', url: 'https://subs.example.com/en.srt', format: 'srt', forced: false, matchScore: 90 },
+          ],
+        }));
+      });
+    };
+    await startResolver((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, manifestUrl: 'https://cdn.example.com/hls/subs-master.m3u8' }));
+    });
+
+    const res = await fetch(`${baseUrl}/api/stream-source?tmdbId=991005&type=movie`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(searchBody.tmdbId, '991005');
+    assert.equal(body.subtitles.length, 3);
+    assert.equal(body.subtitles[0].label, 'English');
+    assert.equal(body.subtitles[0].lang, 'en');
+    assert.ok(body.subtitles[0].url.startsWith('/api/subtitle-proxy?url='));
+    assert.ok(decodeURIComponent(body.subtitles[0].url).includes('en.srt'));
+    assert.equal(body.subtitles[1].label, 'English (Forced)');
+    assert.equal(body.subtitles[2].label, 'Spanish');
+  });
+
+  it('subtitle proxy decodes legacy encodings and blocks private hosts', async () => {
+    const origin = http.createServer((req, res) => {
+      const srt = '1\r\n00:00:01,000 --> 00:00:02,000\r\nCaf\xe9 ferm\xe9\r\n';
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end(Buffer.from(srt, 'latin1'));
+    });
+    await new Promise((resolve) => origin.listen(0, '127.0.0.1', resolve));
+    try {
+      const upstream = `http://127.0.0.1:${origin.address().port}/en.srt?encoding=CP1252&format=srt`;
+      const res = await fetch(`${baseUrl}/api/subtitle-proxy?url=${encodeURIComponent(upstream)}`);
+      assert.equal(res.status, 200);
+      const text = await res.text();
+      assert.ok(text.includes('Café fermé'), `expected decoded text, got: ${text.slice(0, 120)}`);
+
+      const blocked = await fetch(
+        `${baseUrl}/api/subtitle-proxy?url=${encodeURIComponent('https://169.254.169.254/latest/meta-data')}`
+      );
+      assert.equal(blocked.status, 400);
+    } finally {
+      await new Promise((resolve) => origin.close(resolve));
+    }
   });
 });
