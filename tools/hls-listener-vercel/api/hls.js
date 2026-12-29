@@ -16,6 +16,21 @@ const MANIFEST_PATH_PATTERN =
   /(?:^|\/)(?:m|manifest|master|playlist)(?:\/|\.|$)|(?:manifest|master|playlist)/i;
 const SNIFFABLE_CONTENT_TYPES = ['text/plain', 'application/octet-stream', 'binary/octet-stream'];
 
+function withTimeout(promise, ms, fallback) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    Promise.resolve(promise)
+      .then((value) => {
+        clearTimeout(timer);
+        resolve(value);
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        resolve(fallback);
+      });
+  });
+}
+
 function isManifestUrl(urlString) {
   const lower = urlString.toLowerCase();
   return lower.includes('.m3u8') || /\.m3u(?:[?#&/]|$)/.test(lower);
@@ -347,13 +362,48 @@ export default async function handler(req, res) {
     browser = await launchBrowser();
     const context = await browser.newContext({
       userAgent:
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.85 Safari/537.36',
       viewport: { width: 1920, height: 1080 },
       locale: 'en-US',
     });
     context.setDefaultTimeout(4000);
     const page = await context.newPage();
     page.setDefaultTimeout(4000);
+
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+    });
+    try {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Network.setUserAgentOverride', {
+        userAgent:
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.85 Safari/537.36',
+        acceptLanguage: 'en-US,en;q=0.9',
+        platform: 'Win32',
+        userAgentMetadata: {
+          brands: [
+            { brand: 'Google Chrome', version: '131' },
+            { brand: 'Chromium', version: '131' },
+            { brand: 'Not_A Brand', version: '24' },
+          ],
+          fullVersionList: [
+            { brand: 'Google Chrome', version: '131.0.6778.85' },
+            { brand: 'Chromium', version: '131.0.6778.85' },
+            { brand: 'Not_A Brand', version: '24.0.0.0' },
+          ],
+          brand: 'Google Chrome',
+          version: '131',
+          fullVersion: '131.0.6778.85',
+          platform: 'Windows',
+          platformVersion: '10.0.0',
+          architecture: 'x86',
+          model: '',
+          mobile: false,
+        },
+      });
+    } catch {
+      // CDP override unavailable; continue with context user agent
+    }
 
     const requestTimestamps = new WeakMap();
     let requestCount = 0;
@@ -474,22 +524,17 @@ export default async function handler(req, res) {
 
     if (!result) {
       console.log('[hls] collecting diagnostics');
-      let pageTitle = '';
-      let videoCount = 0;
-      let bodyText = '';
-      let frameUrls = [];
-      try {
-        pageTitle = await page.title();
-        frameUrls = page.frames().map((frame) => frame.url()).slice(0, 12);
-        bodyText = await page
-          .evaluate(() => (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 500))
-          .catch(() => '');
-        for (const frame of page.frames()) {
-          videoCount += await frame.locator('video').count().catch(() => 0);
-        }
-      } catch {
-        // Ignore diagnostic read failures
-      }
+      const pageTitle = await withTimeout(page.title(), 1500, '');
+      const frameUrls = page.frames().map((frame) => frame.url()).slice(0, 12);
+      const bodyText = await withTimeout(
+        page.evaluate(() => (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 500)),
+        1500,
+        '',
+      );
+      const videoCounts = await Promise.all(
+        page.frames().map((frame) => withTimeout(frame.locator('video').count(), 1500, 0)),
+      );
+      const videoCount = videoCounts.reduce((total, count) => total + count, 0);
 
       console.log('[hls] returning 404');
       return res.status(404).json({
@@ -525,7 +570,7 @@ export default async function handler(req, res) {
     if (browser) {
       await Promise.race([
         browser.close().catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 4000)),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
       ]);
     }
   }
