@@ -1,5 +1,5 @@
 import { chromium as playwrightChromium } from 'playwright-core';
-import { chromiumArgs, getChromiumExecutablePath } from '../lib/chromium-runtime.js';
+import { chromiumArgs, getChromiumExecutablePath, patchBrowserEnvironment } from '../lib/chromium-runtime.js';
 
 const DEFAULT_CHROMIUM_PACK_URL =
   'https://github.com/Sparticuz/chromium/releases/download/v131.0.1/chromium-v131.0.1-pack.tar';
@@ -376,6 +376,7 @@ export default async function handler(req, res) {
     context.setDefaultTimeout(4000);
     const page = await context.newPage();
     page.setDefaultTimeout(4000);
+    await patchBrowserEnvironment(page);
 
     if (useStealth) {
       await page.addInitScript(() => {
