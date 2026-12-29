@@ -884,8 +884,8 @@ async function extractNativeStream({ id, mediaType, season, episode }) {
     episode: mediaType === 'tv' ? episode : undefined,
   };
   const embedCandidates = [
-    { providerId: 'cinesrc', url: buildProviderEmbedUrl('cinesrc', media, { autoPlay: true, muted: true }), timeoutMs: 15000 },
-    { providerId: 'vidnest', url: buildProviderEmbedUrl('vidnest', media), timeoutMs: 15000 },
+    { providerId: 'cinesrc', url: buildProviderEmbedUrl('cinesrc', media, { autoPlay: true, muted: true }), timeoutMs: 12000 },
+    { providerId: 'vidnest', url: buildProviderEmbedUrl('vidnest', media), timeoutMs: 12000 },
   ].filter((candidate) => candidate.url);
 
   // Skip candidates whose encode is known-broken for this title (negative cache).
@@ -897,39 +897,32 @@ async function extractNativeStream({ id, mediaType, season, episode }) {
   }
   if (!activeCandidates.length) return null;
 
-  // Race candidates in parallel: first verified manifest wins, losers abort.
+  // Sequential candidates: running two Chromium extractions concurrently on
+  // the 2 vCPU resolver starves Cinesrc's CPU-heavy PoW past its timeout.
   // (BingeAPI extraction is excluded — its Turnstile gate never passes from
-  // datacenter egress, so it only added a guaranteed 12s stall.)
-  const controllers = activeCandidates.map(() => new AbortController());
-  const attempts = activeCandidates.map(async (candidate, index) => {
-    const timeoutTimer = setTimeout(() => controllers[index].abort(), candidate.timeoutMs + 15000);
+  // datacenter egress, so it only added a guaranteed stall.)
+  for (const candidate of activeCandidates) {
     try {
       const response = await fetch(
         `${resolver}/api/hls?url=${encodeURIComponent(candidate.url)}&autoClick=true&timeout=${candidate.timeoutMs}`,
-        { signal: controllers[index].signal }
+        { signal: AbortSignal.timeout(candidate.timeoutMs + 15000) }
       );
-      if (!response.ok) throw new Error(`resolver HTTP ${response.status}`);
+      if (!response.ok) continue;
       const data = await response.json();
       const manifestUrl = validateServerStreamUrl(data?.manifestUrl);
-      if (!manifestUrl) throw new Error('no manifest');
+      if (!manifestUrl) continue;
       if ((await verifyManifestPlayback(manifestUrl)) === 'broken') {
         await markBrokenCandidate(cacheKey, candidate.providerId).catch(() => {});
-        throw new Error('broken segments');
+        continue;
       }
+      extractedStreamCache.set(cacheKey, { manifestUrl, fetchedAt: Date.now() });
       return manifestUrl;
-    } finally {
-      clearTimeout(timeoutTimer);
+    } catch {
+      // Try the next provider
     }
-  });
-
-  try {
-    const manifestUrl = await Promise.any(attempts);
-    controllers.forEach((controller) => controller.abort());
-    extractedStreamCache.set(cacheKey, { manifestUrl, fetchedAt: Date.now() });
-    return manifestUrl;
-  } catch {
-    return null;
   }
+
+  return null;
 }
 
 // ── Persistent cache for extracted streams (survives serverless cold starts) ──

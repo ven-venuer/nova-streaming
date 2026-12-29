@@ -1071,17 +1071,16 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
       body.url,
       `/api/hls-proxy?url=${encodeURIComponent('https://cdn.example.com/hls/extracted-master.m3u8')}`
     );
-    // Candidates race in parallel: both fire on a cache miss
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 1);
     assert.equal(calls[0].pathname, '/api/hls');
-    assert.ok(calls.map((u) => u.searchParams.get('url')).some((h) => h.includes('cinesrc.st')));
-    assert.equal(calls[0].searchParams.get('timeout'), '15000');
+    assert.ok(calls[0].searchParams.get('url').includes('cinesrc.st'));
+    assert.equal(calls[0].searchParams.get('timeout'), '12000');
 
     // Cached: second request does not hit the resolver again
     const res2 = await fetch(`${baseUrl}/api/stream-source?tmdbId=991001&type=movie`);
     assert.equal(res2.status, 200);
     assert.equal((await res2.json()).resolvedBy, 'hls-extraction');
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 1);
 
     // TV episodes resolve through the same extractor with their own cache key
     const tvRes = await fetch(`${baseUrl}/api/stream-source?tmdbId=991001&type=tv&season=2&episode=5`);
@@ -1089,7 +1088,7 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     const tvBody = await tvRes.json();
     assert.equal(tvBody.provider, 'nova_native');
     assert.equal(tvBody.resolvedBy, 'hls-extraction');
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 2);
   });
 
   it('falls back to Vidnest when Cinesrc extraction fails', async () => {
@@ -1140,31 +1139,24 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     assert.ok(calls.map((u) => u.searchParams.get('url')).some((h) => h.includes('vidnest.fun')));
   });
 
-  it('takes the fastest candidate when racing providers', async () => {
+  it('does not call Vidnest when Cinesrc succeeds first', async () => {
+    const calls = [];
     await startResolver((req, res) => {
       const u = new URL(req.url, 'http://127.0.0.1');
-      const embed = u.searchParams.get('url') || '';
-      const respond = (manifestUrl) => {
-        if (res.destroyed) return;
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: true, manifestUrl }));
-      };
-      if (embed.includes('cinesrc.st')) {
-        setTimeout(() => respond('https://cdn.example.com/hls/cinesrc-slow.m3u8'), 400);
-        return;
-      }
-      respond('https://cdn.example.com/hls/vidnest-fast.m3u8');
+      calls.push(u);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, manifestUrl: 'https://cdn.example.com/hls/cinesrc-first.m3u8' }));
     });
 
-    const started = Date.now();
     const res = await fetch(`${baseUrl}/api/stream-source?tmdbId=991004&type=movie`);
     assert.equal(res.status, 200);
     const body = await res.json();
-    assert.ok(Date.now() - started < 350, 'should not wait for the slow candidate');
     assert.equal(
       body.url,
-      `/api/hls-proxy?url=${encodeURIComponent('https://cdn.example.com/hls/vidnest-fast.m3u8')}`
+      `/api/hls-proxy?url=${encodeURIComponent('https://cdn.example.com/hls/cinesrc-first.m3u8')}`
     );
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].searchParams.get('url').includes('cinesrc.st'));
   });
 
   it('includes normalized subtitles (English first) for extracted streams', async () => {
