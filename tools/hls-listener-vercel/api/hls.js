@@ -347,7 +347,7 @@ async function clickTurnstileCheckbox(page, waitMs = 5000, shouldStop = () => fa
   return false;
 }
 
-async function launchBrowser() {
+async function launchBrowser({ relaxIsolation = false } = {}) {
   if (process.env.CHROME_EXECUTABLE_PATH) {
     return playwrightChromium.launch({
       headless: true,
@@ -358,10 +358,26 @@ async function launchBrowser() {
   const packUrl = process.env.CHROMIUM_PACK_URL || DEFAULT_CHROMIUM_PACK_URL;
   const executablePath = await getChromiumExecutablePath(packUrl);
 
+  // Cloudflare Turnstile needs a real cross-origin iframe process; the default
+  // serverless flags (--single-process, site isolation disabled) break it.
+  const args = relaxIsolation
+    ? chromiumArgs
+        .filter((arg) => arg !== '--single-process' && arg !== '--no-zygote' && arg !== '--disable-site-isolation-trials')
+        .map((arg) =>
+          arg.startsWith('--disable-features=')
+            ? `--disable-features=${arg
+                .slice('--disable-features='.length)
+                .split(',')
+                .filter((feature) => feature !== 'IsolateOrigins' && feature !== 'site-per-process')
+                .join(',')}`
+            : arg,
+        )
+    : chromiumArgs;
+
   const launched = await playwrightChromium.launch({
     headless: true,
     executablePath,
-    args: [...chromiumArgs, '--disable-blink-features=AutomationControlled'],
+    args: [...args, '--disable-blink-features=AutomationControlled'],
   });
   return launched;
 }
@@ -396,7 +412,7 @@ export default async function handler(req, res) {
 
   let browser;
   try {
-    browser = await launchBrowser();
+    browser = await launchBrowser({ relaxIsolation: /(^|\.)bingeapi\.st$/i.test(targetHostname) });
     const context = await browser.newContext({
       ...(useStealth
         ? {
