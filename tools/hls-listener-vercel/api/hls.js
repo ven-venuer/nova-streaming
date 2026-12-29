@@ -357,6 +357,7 @@ export default async function handler(req, res) {
     : 20000;
 
   const useStealth = /(^|\.)vidnest\.fun$/i.test(new URL(targetUrl).hostname);
+  const startedAt = Date.now();
 
   let browser;
   try {
@@ -458,7 +459,7 @@ export default async function handler(req, res) {
       const timestamp = new Date().toISOString();
       requestTimestamps.set(request, timestamp);
       if (requestUrls.length < 80) {
-        requestUrls.push(`${request.method()} ${request.url().slice(0, 240)}`);
+        requestUrls.push(`${Date.now() - startedAt}ms ${request.method()} ${request.url().slice(0, 200)}`);
       }
 
       if (matchesManifestRequest(request)) {
@@ -468,7 +469,7 @@ export default async function handler(req, res) {
 
     page.on('response', (response) => {
       if (responseLog.length < 80) {
-        responseLog.push(`${response.status()} ${response.url().slice(0, 240)}`);
+        responseLog.push(`${Date.now() - startedAt}ms ${response.status()} ${response.url().slice(0, 200)}`);
       }
 
       if (matchesManifestResponse(response)) {
