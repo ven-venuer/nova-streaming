@@ -361,7 +361,9 @@ export default async function handler(req, res) {
     ? Math.min(Math.max(parsedTimeout, 5000), 45000)
     : 20000;
 
-  const useStealth = /(^|\.)vidnest\.fun$/i.test(new URL(targetUrl).hostname);
+  const targetHostname = new URL(targetUrl).hostname;
+  const useStealth =
+    /(^|\.)vidnest\.fun$/i.test(targetHostname) || /(^|\.)bingeapi\.st$/i.test(targetHostname);
   const startedAt = Date.now();
 
   let browser;
