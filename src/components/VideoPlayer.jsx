@@ -2477,6 +2477,7 @@ export default function VideoPlayer() {
             preferredSubtitleLang={playerPrefs.subtitleLang || 'en'}
             isTv={isTv}
             subtitles={mergedSubtitles}
+            skipSegments={resolvedSource.skipSegments || []}
             hasNextEpisode={Boolean(nextEpisodeTarget)}
             onNextEpisode={goNext}
             onTimeUpdate={handleTimeUpdate}

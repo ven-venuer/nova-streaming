@@ -110,6 +110,7 @@ export default function NovaPlayer({
   hasNextEpisode = false,
   isTv = false,
   subtitles: externalSubtitles = [],
+  skipSegments = [],
   onControlsVisibilityChange,
 }) {
   const videoRef = useRef(null);
@@ -146,6 +147,7 @@ export default function NovaPlayer({
   const [ended, setEnded] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [dismissedSkipKey, setDismissedSkipKey] = useState(null);
   const [volume, setVolume] = useState(() => {
     const parsed = Number(initialVolume);
     return Math.max(0, Math.min(1, Number.isFinite(parsed) ? parsed : 1));
@@ -389,6 +391,34 @@ export default function NovaPlayer({
     scheduleHide();
     window.setTimeout(syncActiveCues, 0);
   }, [scheduleHide, syncActiveCues]);
+
+  const activeSkipSegment = useMemo(() => {
+    if (!Array.isArray(skipSegments) || !skipSegments.length) return null;
+    return (
+      skipSegments.find(
+        (segment) =>
+          segment &&
+          currentTime >= (Number(segment.startSec) || 0) &&
+          (segment.endSec == null || currentTime < Number(segment.endSec))
+      ) || null
+    );
+  }, [skipSegments, currentTime]);
+
+  const activeSkipKey = activeSkipSegment
+    ? `${src}|${activeSkipSegment.type}:${activeSkipSegment.startSec}`
+    : null;
+
+  const skipToSegmentEnd = useCallback(() => {
+    const v = videoRef.current;
+    if (!v || !activeSkipSegment) return;
+    const target =
+      activeSkipSegment.endSec != null
+        ? Number(activeSkipSegment.endSec)
+        : Math.max(0, (v.duration || 0) - 5);
+    v.currentTime = target;
+    setCurrentTime(target);
+    resetHideTimer();
+  }, [activeSkipSegment, resetHideTimer]);
 
   const toggleMute = useCallback(() => {
     const v = videoRef.current;
@@ -1215,6 +1245,75 @@ export default function NovaPlayer({
                 Next Episode
               </button>
             )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Skip intro / recap / credits */}
+      <AnimatePresence>
+        {activeSkipSegment && activeSkipKey !== dismissedSkipKey && ready && !ended && (
+          <motion.div
+            key={activeSkipKey}
+            initial={{ opacity: 0, x: 24 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 24 }}
+            transition={{ duration: 0.2 }}
+            style={{
+              position: 'absolute',
+              right: 'max(20px, env(safe-area-inset-right))',
+              bottom: 118,
+              zIndex: 26,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <button
+              type="button"
+              className="nova-player-btn"
+              onClick={skipToSegmentEnd}
+              aria-label={activeSkipSegment.label || 'Skip'}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '10px 18px',
+                borderRadius: 10,
+                border: '1px solid rgba(255,255,255,0.28)',
+                background: 'rgba(8,8,16,0.78)',
+                color: '#fff',
+                fontSize: 14,
+                fontWeight: 600,
+                cursor: 'pointer',
+                minHeight: 44,
+                backdropFilter: 'blur(6px)',
+              }}
+            >
+              <SkipForward size={16} />
+              {activeSkipSegment.label || 'Skip'}
+            </button>
+            <button
+              type="button"
+              className="nova-player-btn"
+              onClick={() => setDismissedSkipKey(activeSkipKey)}
+              aria-label="Dismiss skip"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 36,
+                height: 36,
+                borderRadius: 10,
+                border: '1px solid rgba(255,255,255,0.28)',
+                background: 'rgba(8,8,16,0.78)',
+                color: '#fff',
+                fontSize: 17,
+                lineHeight: 1,
+                cursor: 'pointer',
+              }}
+            >
+              ×
+            </button>
           </motion.div>
         )}
       </AnimatePresence>

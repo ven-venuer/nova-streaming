@@ -947,6 +947,7 @@ export async function resolveDirectSource(providerId, mediaInput, options = {}) 
       format: data.format || checked.format,
       mimeType: data.mimeType || '',
       subtitles: Array.isArray(data.subtitles) ? data.subtitles : [],
+      skipSegments: Array.isArray(data.skipSegments) ? data.skipSegments : [],
       providerId: provider.id,
       authorized: true,
     };

@@ -931,6 +931,7 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
   const origCatalog = process.env.AUTHORIZED_STREAM_CATALOG_JSON;
   const origResolver = process.env.NOVA_HLS_RESOLVER_URL;
   const origSubtitlesSearch = process.env.NOVA_SUBTITLES_SEARCH_URL;
+  const origIntroDb = process.env.NOVA_INTRODB_URL;
 
   async function startResolver(handler) {
     resolverServer = http.createServer(handler);
@@ -947,6 +948,7 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     subtitleServer = http.createServer((req, res) => subtitleHandler(req, res));
     await new Promise((resolve) => subtitleServer.listen(0, '127.0.0.1', resolve));
     process.env.NOVA_SUBTITLES_SEARCH_URL = `http://127.0.0.1:${subtitleServer.address().port}/search`;
+    process.env.NOVA_INTRODB_URL = `http://127.0.0.1:${subtitleServer.address().port}/media`;
 
     const { default: app } = await import('../api/index.js');
     server = http.createServer(app);
@@ -962,6 +964,8 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     else process.env.NOVA_HLS_RESOLVER_URL = origResolver;
     if (origSubtitlesSearch === undefined) delete process.env.NOVA_SUBTITLES_SEARCH_URL;
     else process.env.NOVA_SUBTITLES_SEARCH_URL = origSubtitlesSearch;
+    if (origIntroDb === undefined) delete process.env.NOVA_INTRODB_URL;
+    else process.env.NOVA_INTRODB_URL = origIntroDb;
     if (subtitleServer) {
       await new Promise((resolve) => subtitleServer.close(resolve));
       subtitleServer = null;
@@ -1234,6 +1238,34 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
       delete process.env.NOVA_VERIFY_ALL_MANIFESTS;
       await new Promise((resolve) => origin.close(resolve));
     }
+  });
+
+  it('includes normalized skip segments (recap/intro/credits) for extracted streams', async () => {
+    subtitleHandler = (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url.startsWith('/media')) {
+        res.end(JSON.stringify({
+          intro: [{ start_ms: 95000, end_ms: 259000 }],
+          recap: [{ start_ms: 0, end_ms: 60000 }],
+          credits: [{ start_ms: 2786000, end_ms: null }],
+        }));
+        return;
+      }
+      res.end(JSON.stringify({ subtitles: [] }));
+    };
+    await startResolver((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, manifestUrl: 'https://cdn.example.com/hls/skip-master.m3u8' }));
+    });
+
+    const res = await fetch(`${baseUrl}/api/stream-source?tmdbId=991011&type=tv&season=1&episode=1`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body.skipSegments, [
+      { type: 'recap', label: 'Skip Recap', startSec: 0, endSec: 60 },
+      { type: 'intro', label: 'Skip Intro', startSec: 95, endSec: 259 },
+      { type: 'credits', label: 'Skip Credits', startSec: 2786, endSec: null },
+    ]);
   });
 
   it('serves subtitle tracks from /api/subtitles in the frontend shape', async () => {

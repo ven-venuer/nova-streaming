@@ -923,11 +923,18 @@ async function getPersistentStreamCache(cacheKey) {
   return doc;
 }
 
-async function setPersistentStreamCache(cacheKey, manifestUrl, subtitles) {
+async function setPersistentStreamCache(cacheKey, manifestUrl, subtitles, skipSegments = []) {
   const db = await dbResolver();
   await db.collection('extracted_streams').updateOne(
     { _id: cacheKey },
-    { $set: { manifestUrl, subtitles: Array.isArray(subtitles) ? subtitles : [], fetchedAt: Date.now() } },
+    {
+      $set: {
+        manifestUrl,
+        subtitles: Array.isArray(subtitles) ? subtitles : [],
+        skipSegments: Array.isArray(skipSegments) ? skipSegments : [],
+        fetchedAt: Date.now(),
+      },
+    },
     { upsert: true },
   );
 }
@@ -1130,6 +1137,73 @@ async function fetchTitleSubtitles({ id, mediaType, season, episode }) {
   return tracks;
 }
 
+// ── Skip intro / recap / credits (TheIntroDB, same API Cinesrc uses) ──
+const skipSegmentCache = new Map();
+const SKIP_SEGMENT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const SKIP_SEGMENT_LABELS = {
+  recap: 'Skip Recap',
+  intro: 'Skip Intro',
+  credits: 'Skip Credits',
+};
+
+function normalizeSkipSegments(data) {
+  if (!data || typeof data !== 'object') return [];
+  const segments = [];
+  for (const type of ['recap', 'intro', 'credits']) {
+    const list = Array.isArray(data[type]) ? data[type] : [];
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') continue;
+      const startSec = entry.start_ms == null ? 0 : Number(entry.start_ms) / 1000;
+      const endSec = entry.end_ms == null ? null : Number(entry.end_ms) / 1000;
+      if (!Number.isFinite(startSec) || startSec < 0) continue;
+      if (endSec != null && (!Number.isFinite(endSec) || endSec <= startSec)) continue;
+      segments.push({
+        type,
+        label: SKIP_SEGMENT_LABELS[type],
+        startSec,
+        endSec: endSec != null && Number.isFinite(endSec) ? endSec : null,
+      });
+    }
+  }
+  return segments.sort((a, b) => a.startSec - b.startSec);
+}
+
+async function fetchTitleSkipSegments({ id, mediaType, season, episode }) {
+  const cacheKey = mediaType === 'tv' ? `tv:${id}:s${season}:e${episode}` : `movie:${id}`;
+  const cached = skipSegmentCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < SKIP_SEGMENT_CACHE_TTL_MS) {
+    return cached.segments;
+  }
+
+  const baseUrl = process.env.NOVA_INTRODB_URL || 'https://api.theintrodb.org/v4/media';
+  const params = new URLSearchParams({ tmdb_id: String(id) });
+  if (mediaType === 'tv') {
+    params.set('season', String(season || 1));
+    params.set('episode', String(episode || 1));
+  }
+
+  let segments = [];
+  try {
+    const response = await fetch(`${baseUrl}?${params.toString()}`, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (response.ok) {
+      segments = normalizeSkipSegments(await response.json().catch(() => null));
+    }
+  } catch {
+    segments = [];
+  }
+
+  if (segments.length) {
+    skipSegmentCache.set(cacheKey, { segments, fetchedAt: Date.now() });
+  }
+  return segments;
+}
+
 app.get('/api/stream-source', async (req, res) => {
   try {
     const { tmdbId, type, season, episode } = req.query;
@@ -1217,6 +1291,9 @@ app.get('/api/stream-source', async (req, res) => {
       const subtitles = persistedStream.subtitles?.length
         ? persistedStream.subtitles
         : await fetchTitleSubtitles({ id, mediaType, season: sNum, episode: eNum });
+      const skipSegments = Array.isArray(persistedStream.skipSegments) && persistedStream.skipSegments.length
+        ? persistedStream.skipSegments
+        : await fetchTitleSkipSegments({ id, mediaType, season: sNum, episode: eNum });
       return res.json({
         success: true,
         provider: 'nova_native',
@@ -1225,12 +1302,19 @@ app.get('/api/stream-source', async (req, res) => {
         format: 'hls',
         mimeType: 'application/vnd.apple.mpegurl',
         subtitles,
+        skipSegments,
         resolvedBy: 'hls-extraction',
       });
     }
 
-    // Fetch subtitles concurrently with extraction instead of after it.
+    // Fetch subtitles + skip segments concurrently with extraction.
     const subtitlesPromise = fetchTitleSubtitles({
+      id,
+      mediaType,
+      season: sNum,
+      episode: eNum,
+    });
+    const skipSegmentsPromise = fetchTitleSkipSegments({
       id,
       mediaType,
       season: sNum,
@@ -1243,8 +1327,8 @@ app.get('/api/stream-source', async (req, res) => {
       episode: eNum,
     });
     if (extractedManifestUrl) {
-      const subtitles = await subtitlesPromise;
-      await setPersistentStreamCache(streamCacheKey, extractedManifestUrl, subtitles).catch(() => {});
+      const [subtitles, skipSegments] = await Promise.all([subtitlesPromise, skipSegmentsPromise]);
+      await setPersistentStreamCache(streamCacheKey, extractedManifestUrl, subtitles, skipSegments).catch(() => {});
       return res.json({
         success: true,
         provider: 'nova_native',
@@ -1253,6 +1337,7 @@ app.get('/api/stream-source', async (req, res) => {
         format: 'hls',
         mimeType: 'application/vnd.apple.mpegurl',
         subtitles,
+        skipSegments,
         resolvedBy: 'hls-extraction',
       });
     }
