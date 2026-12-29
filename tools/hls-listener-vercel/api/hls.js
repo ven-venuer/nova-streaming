@@ -506,7 +506,10 @@ export default async function handler(req, res) {
     });
   } finally {
     if (browser) {
-      await browser.close().catch(() => {});
+      await Promise.race([
+        browser.close().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
     }
   }
 }
