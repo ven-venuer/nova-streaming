@@ -319,6 +319,34 @@ async function clickLargestVideoElement(page, waitMs = 12000, shouldStop = () =>
   return false;
 }
 
+async function clickTurnstileCheckbox(page, waitMs = 5000, shouldStop = () => false) {
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline && !shouldStop()) {
+    for (const frame of page.frames()) {
+      if (shouldStop()) return false;
+      if (!frame.url().includes('challenges.cloudflare.com')) continue;
+      const selectors = ['input[type="checkbox"]', '.cb-lb', 'label', 'body'];
+      for (const selector of selectors) {
+        try {
+          const locator = frame.locator(selector).first();
+          if ((await locator.count()) > 0 && (await locator.isVisible().catch(() => false))) {
+            await locator.click({ timeout: 1200 });
+            return true;
+          }
+        } catch {
+          // Try the next selector/frame
+        }
+      }
+    }
+    try {
+      await page.waitForTimeout(700);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 async function launchBrowser() {
   if (process.env.CHROME_EXECUTABLE_PATH) {
     return playwrightChromium.launch({
@@ -566,9 +594,14 @@ export default async function handler(req, res) {
       const triggerTask = (
         clickSelector
           ? clickSelectorAcrossFrames(page, clickSelector, clickWindow, () => settled)
-          : autoClick
-            ? clickLargestVideoElement(page, clickWindow, () => settled)
-            : Promise.resolve(false)
+          : autoClick && /(^|\.)bingeapi\.st$/i.test(targetHostname)
+            ? Promise.all([
+                clickTurnstileCheckbox(page, clickWindow, () => settled),
+                clickLargestVideoElement(page, clickWindow, () => settled),
+              ]).then(([turnstileClicked, videoClicked]) => turnstileClicked || videoClicked)
+            : autoClick
+              ? clickLargestVideoElement(page, clickWindow, () => settled)
+              : Promise.resolve(false)
       )
         .then((didClick) => {
           clicked = didClick;
