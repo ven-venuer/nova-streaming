@@ -358,6 +358,7 @@ export default function VideoPlayer() {
   const [showLoader, setShowLoader] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [subtitles, setSubtitles] = useState([]);
+  const [clientSkipSegments, setClientSkipSegments] = useState([]);
   const [healthMap, setHealthMap] = useState(() => sourceMonitor.getAllHealth());
 
   // Resume position for current media/episode (also carried across source switches)
@@ -1127,6 +1128,44 @@ export default function VideoPlayer() {
       controller.abort();
     };
   }, [mediaId, isTv, currentSeason, currentEpisode]);
+
+  // ── Skip segments fallback: TheIntroDB blocks datacenter IPs, so when the
+  // server returned none, fetch directly from the browser (same API Cinesrc uses) ──
+  useEffect(() => {
+    if (!mediaId || !resolvedSource?.url || resolvedSource.skipSegments?.length) {
+      setClientSkipSegments([]);
+      return undefined;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    const params = new URLSearchParams({ tmdb_id: String(mediaId) });
+    if (isTv) {
+      params.set('season', String(currentSeason));
+      params.set('episode', String(currentEpisode));
+    }
+    fetch(`https://api.theintrodb.org/v4/media?${params.toString()}`, { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const labels = { recap: 'Skip Recap', intro: 'Skip Intro', credits: 'Skip Credits' };
+        const segments = [];
+        for (const type of ['recap', 'intro', 'credits']) {
+          for (const entry of Array.isArray(data[type]) ? data[type] : []) {
+            const startSec = entry?.start_ms == null ? 0 : Number(entry.start_ms) / 1000;
+            const endSec = entry?.end_ms == null ? null : Number(entry.end_ms) / 1000;
+            if (!Number.isFinite(startSec) || startSec < 0) continue;
+            if (endSec != null && (!Number.isFinite(endSec) || endSec <= startSec)) continue;
+            segments.push({ type, label: labels[type], startSec, endSec });
+          }
+        }
+        if (!cancelled) setClientSkipSegments(segments.sort((a, b) => a.startSec - b.startSec));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [mediaId, isTv, currentSeason, currentEpisode, resolvedSource?.url, resolvedSource?.skipSegments]);
 
   // ── Keyboard & TV Remote shortcuts ──
   useEffect(() => {
@@ -2477,7 +2516,7 @@ export default function VideoPlayer() {
             preferredSubtitleLang={playerPrefs.subtitleLang || 'en'}
             isTv={isTv}
             subtitles={mergedSubtitles}
-            skipSegments={resolvedSource.skipSegments || []}
+            skipSegments={resolvedSource.skipSegments?.length ? resolvedSource.skipSegments : clientSkipSegments}
             hasNextEpisode={Boolean(nextEpisodeTarget)}
             onNextEpisode={goNext}
             onTimeUpdate={handleTimeUpdate}
