@@ -344,7 +344,9 @@ export default async function handler(req, res) {
       viewport: { width: 1920, height: 1080 },
       locale: 'en-US',
     });
+    context.setDefaultTimeout(4000);
     const page = await context.newPage();
+    page.setDefaultTimeout(4000);
 
     const requestTimestamps = new WeakMap();
     let requestCount = 0;
