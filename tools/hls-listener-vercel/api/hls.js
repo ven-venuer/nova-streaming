@@ -356,13 +356,19 @@ export default async function handler(req, res) {
     ? Math.min(Math.max(parsedTimeout, 5000), 45000)
     : 20000;
 
+  const useStealth = /(^|\.)vidnest\.fun$/i.test(new URL(targetUrl).hostname);
+
   let browser;
   try {
     console.log('[hls] handler start');
     browser = await launchBrowser();
     const context = await browser.newContext({
-      userAgent:
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.85 Safari/537.36',
+      ...(useStealth
+        ? {
+            userAgent:
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.85 Safari/537.36',
+          }
+        : {}),
       viewport: { width: 1920, height: 1080 },
       locale: 'en-US',
     });
@@ -370,39 +376,41 @@ export default async function handler(req, res) {
     const page = await context.newPage();
     page.setDefaultTimeout(4000);
 
-    await page.addInitScript(() => {
-      Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-    });
-    try {
-      const cdp = await context.newCDPSession(page);
-      await cdp.send('Network.setUserAgentOverride', {
-        userAgent:
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.85 Safari/537.36',
-        acceptLanguage: 'en-US,en;q=0.9',
-        platform: 'Win32',
-        userAgentMetadata: {
-          brands: [
-            { brand: 'Google Chrome', version: '131' },
-            { brand: 'Chromium', version: '131' },
-            { brand: 'Not_A Brand', version: '24' },
-          ],
-          fullVersionList: [
-            { brand: 'Google Chrome', version: '131.0.6778.85' },
-            { brand: 'Chromium', version: '131.0.6778.85' },
-            { brand: 'Not_A Brand', version: '24.0.0.0' },
-          ],
-          brand: 'Google Chrome',
-          version: '131',
-          fullVersion: '131.0.6778.85',
-          platform: 'Windows',
-          platformVersion: '10.0.0',
-          architecture: 'x86',
-          model: '',
-          mobile: false,
-        },
+    if (useStealth) {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
       });
-    } catch {
-      // CDP override unavailable; continue with context user agent
+      try {
+        const cdp = await context.newCDPSession(page);
+        await cdp.send('Network.setUserAgentOverride', {
+          userAgent:
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.85 Safari/537.36',
+          acceptLanguage: 'en-US,en;q=0.9',
+          platform: 'Win32',
+          userAgentMetadata: {
+            brands: [
+              { brand: 'Google Chrome', version: '131' },
+              { brand: 'Chromium', version: '131' },
+              { brand: 'Not_A Brand', version: '24' },
+            ],
+            fullVersionList: [
+              { brand: 'Google Chrome', version: '131.0.6778.85' },
+              { brand: 'Chromium', version: '131.0.6778.85' },
+              { brand: 'Not_A Brand', version: '24.0.0.0' },
+            ],
+            brand: 'Google Chrome',
+            version: '131',
+            fullVersion: '131.0.6778.85',
+            platform: 'Windows',
+            platformVersion: '10.0.0',
+            architecture: 'x86',
+            model: '',
+            mobile: false,
+          },
+        });
+      } catch {
+        // CDP override unavailable; continue with context user agent
+      }
     }
 
     const requestTimestamps = new WeakMap();
