@@ -295,6 +295,7 @@ async function clickLargestVideoElement(page, waitMs = 12000, shouldStop = () =>
 }
 
 async function launchBrowser() {
+  console.log('[hls] launchBrowser start');
   if (process.env.CHROME_EXECUTABLE_PATH) {
     return playwrightChromium.launch({
       headless: true,
@@ -303,13 +304,18 @@ async function launchBrowser() {
   }
 
   const packUrl = process.env.CHROMIUM_PACK_URL || DEFAULT_CHROMIUM_PACK_URL;
+  console.log('[hls] resolving chromium');
   const executablePath = await getChromiumExecutablePath(packUrl);
+  console.log('[hls] chromium ready', executablePath);
 
-  return playwrightChromium.launch({
+  console.log('[hls] launching chromium');
+  const launched = await playwrightChromium.launch({
     headless: true,
     executablePath,
     args: [...chromiumArgs, '--disable-blink-features=AutomationControlled'],
   });
+  console.log('[hls] chromium launched');
+  return launched;
 }
 
 export default async function handler(req, res) {
@@ -337,6 +343,7 @@ export default async function handler(req, res) {
 
   let browser;
   try {
+    console.log('[hls] handler start');
     browser = await launchBrowser();
     const context = await browser.newContext({
       userAgent:
@@ -429,6 +436,7 @@ export default async function handler(req, res) {
       resolveManifest(null);
     }, timeoutMs);
 
+    console.log('[hls] navigating');
     let gotoError = null;
     try {
       const navigationResponse = await page.goto(targetUrl, {
@@ -436,8 +444,10 @@ export default async function handler(req, res) {
         timeout: Math.min(timeoutMs, 25000),
       });
       gotoStatus = navigationResponse?.status() ?? null;
+      console.log('[hls] navigation done', gotoStatus);
     } catch (err) {
       gotoError = err instanceof Error ? err.message : String(err);
+      console.log('[hls] navigation error', gotoError);
       // Page may still have issued manifest requests even if navigation timed out
     }
 
@@ -460,8 +470,10 @@ export default async function handler(req, res) {
 
     const result = await manifestPromise;
     clearTimeout(timeoutTimer);
+    console.log('[hls] manifest wait done', Boolean(result));
 
     if (!result) {
+      console.log('[hls] collecting diagnostics');
       let pageTitle = '';
       let videoCount = 0;
       let bodyText = '';
@@ -479,6 +491,7 @@ export default async function handler(req, res) {
         // Ignore diagnostic read failures
       }
 
+      console.log('[hls] returning 404');
       return res.status(404).json({
         error: 'No HLS manifest request detected before timeout.',
         timeoutMs,
@@ -500,6 +513,7 @@ export default async function handler(req, res) {
       });
     }
 
+    console.log('[hls] returning 200');
     return res.status(200).json(result);
   } catch (err) {
     return res.status(500).json({
@@ -507,6 +521,7 @@ export default async function handler(req, res) {
       details: err instanceof Error ? err.message : 'Unknown error',
     });
   } finally {
+    console.log('[hls] finally');
     if (browser) {
       await Promise.race([
         browser.close().catch(() => {}),
