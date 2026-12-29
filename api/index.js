@@ -778,18 +778,40 @@ app.post('/api/auth/reset-password', async (req, res) => {
 app.get('/api/subtitles', async (req, res) => {
   try {
     const { id, season, episode, language } = req.query;
-    if (!id) return res.status(400).json({ error: 'TMDB or IMDB ID required.' });
+    if (!id || !/^\d{1,12}$/.test(String(id))) {
+      return res.status(400).json({ error: 'TMDB or IMDB ID required.' });
+    }
 
     const apiKey = process.env.WYZIE_API_KEY;
-    if (!apiKey) return res.status(500).json({ error: 'Subtitle API not configured.' });
+    if (apiKey) {
+      try {
+        const params = new URLSearchParams({ id: String(id), language: language || 'en', key: apiKey });
+        if (season) params.set('season', String(season));
+        if (episode) params.set('episode', String(episode));
+        const response = await fetch(`https://sub.wyzie.io/search?${params}`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (response.ok) return res.json(await response.json());
+      } catch {
+        // Fall through to Cinesrc/OpenSubtitles below
+      }
+    }
 
-    const params = new URLSearchParams({ id, language: language || 'en', key: apiKey });
-    if (season) params.set('season', season);
-    if (episode) params.set('episode', episode);
-
-    const response = await fetch(`https://sub.wyzie.io/search?${params}`);
-    const data = await response.json();
-    res.json(data);
+    const isTv = season !== undefined || episode !== undefined;
+    const tracks = await fetchTitleSubtitles({
+      id: String(id),
+      mediaType: isTv ? 'tv' : 'movie',
+      season: season ? Number(season) : undefined,
+      episode: episode ? Number(episode) : undefined,
+    });
+    return res.json(
+      tracks.map((track) => ({
+        display: track.label,
+        language: track.lang,
+        url: track.url,
+        format: track.format,
+      })),
+    );
   } catch (err) {
     console.error('Subtitle proxy error:', err);
     res.status(502).json({ error: 'Failed to fetch subtitles.' });
@@ -879,6 +901,7 @@ async function extractNativeStream({ id, mediaType, season, episode }) {
       const data = await response.json();
       const manifestUrl = validateServerStreamUrl(data?.manifestUrl);
       if (!manifestUrl) continue;
+      if ((await verifyManifestPlayback(manifestUrl)) === 'broken') continue;
       extractedStreamCache.set(cacheKey, { manifestUrl, fetchedAt: Date.now() });
       return manifestUrl;
     } catch {
@@ -909,19 +932,73 @@ async function setPersistentStreamCache(cacheKey, manifestUrl, subtitles) {
   );
 }
 
-async function verifyManifestUrl(manifestUrl) {
+// Some Nebula encodes are incomplete: the master/variant playlists exist but
+// init/segment files 404, leaving the player stuck buffering forever. Verify
+// the first variant's init + first segment before trusting a Nebula manifest.
+// Returns 'ok' | 'broken' (definitive 404/410) | 'unknown' (network error).
+async function verifyManifestPlayback(manifestUrl) {
+  let parsed;
   try {
-    const response = await fetch(manifestUrl, {
-      headers: { Accept: 'application/vnd.apple.mpegurl, text/plain, */*' },
-      signal: AbortSignal.timeout(2500),
-    });
-    if (!response.ok) return false;
-    const contentType = String(response.headers.get('content-type') || '').toLowerCase();
-    if (contentType.includes('mpegurl')) return true;
-    const text = await response.text();
-    return text.trimStart().startsWith('#EXTM3U');
+    parsed = new URL(manifestUrl);
   } catch {
-    return false;
+    return 'unknown';
+  }
+  if (
+    !parsed.hostname.toLowerCase().endsWith('bright67.online') &&
+    process.env.NOVA_VERIFY_ALL_MANIFESTS !== '1'
+  ) {
+    return 'ok';
+  }
+
+  const fetchText = async (url) => {
+    const response = await fetch(url, {
+      headers: { Accept: 'application/vnd.apple.mpegurl, text/plain, */*' },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (response.status === 404 || response.status === 410) return { broken: true };
+    if (!response.ok) return { unknown: true };
+    return { text: await response.text() };
+  };
+  const fetchRange = async (url) => {
+    const response = await fetch(url, {
+      headers: { Range: 'bytes=0-1023' },
+      signal: AbortSignal.timeout(3000),
+    });
+    return response.status;
+  };
+
+  try {
+    const master = await fetchText(manifestUrl);
+    if (master.broken) return 'broken';
+    if (master.unknown || !master.text?.trimStart().startsWith('#EXTM3U')) return 'unknown';
+
+    const masterLines = master.text.split(/\r?\n/);
+    const variantUri = masterLines.find((line) => line.trim() && !line.trim().startsWith('#'));
+    let variantText = master.text;
+    let variantUrl = manifestUrl;
+    if (variantUri) {
+      variantUrl = new URL(variantUri.trim(), manifestUrl).href;
+      const variant = await fetchText(variantUrl);
+      if (variant.broken) return 'broken';
+      if (variant.unknown || !variant.text?.trimStart().startsWith('#EXTM3U')) return 'unknown';
+      variantText = variant.text;
+    }
+
+    const targets = [];
+    const mapMatch = variantText.match(/#EXT-X-MAP:URI="([^"]+)"/);
+    if (mapMatch) targets.push(new URL(mapMatch[1], variantUrl).href);
+    const firstSegment = variantText.split(/\r?\n/).find((line) => line.trim() && !line.trim().startsWith('#'));
+    if (firstSegment) targets.push(new URL(firstSegment.trim(), variantUrl).href);
+    if (!targets.length) return 'unknown';
+
+    for (const target of targets) {
+      const status = await fetchRange(target);
+      if (status === 404 || status === 410) return 'broken';
+      if (status !== 200 && status !== 206) return 'unknown';
+    }
+    return 'ok';
+  } catch {
+    return 'unknown';
   }
 }
 
@@ -1132,7 +1209,7 @@ app.get('/api/stream-source', async (req, res) => {
 
     // Persistent (instance-independent) cache: repeat plays skip extraction.
     const persistedStream = await getPersistentStreamCache(streamCacheKey).catch(() => null);
-    if (persistedStream?.manifestUrl && (await verifyManifestUrl(persistedStream.manifestUrl))) {
+    if (persistedStream?.manifestUrl && (await verifyManifestPlayback(persistedStream.manifestUrl)) !== 'broken') {
       extractedStreamCache.set(streamCacheKey, {
         manifestUrl: persistedStream.manifestUrl,
         fetchedAt: Date.now(),

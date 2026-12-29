@@ -1482,7 +1482,13 @@ export default function VideoPlayer() {
 
   const mergedSubtitles = useMemo(() => {
     const providerSubs = Array.isArray(resolvedSource?.subtitles) ? resolvedSource.subtitles : [];
-    return [...providerSubs, ...subtitles];
+    const seen = new Set();
+    return [...providerSubs, ...subtitles].filter((sub) => {
+      const key = `${String(sub.lang || '').toLowerCase()}|${String(sub.label || '').toLowerCase()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }, [resolvedSource, subtitles]);
 
   const subtitleLine = useMemo(() => {

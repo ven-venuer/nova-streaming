@@ -1198,6 +1198,63 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     assert.equal(body.subtitles[2].label, 'Spanish');
   });
 
+  it('rejects manifests with missing segments and falls through to the next candidate', async () => {
+    const origin = http.createServer((req, res) => {
+      const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n1080p/playlist.jpg\n';
+      const variant = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:10.0,\nplaylist_000.jpg\n';
+      if (req.url.startsWith('/broken/master.m3u8')) { res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.end(master); }
+      else if (req.url.startsWith('/broken/1080p/playlist.jpg')) { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(variant); }
+      else if (req.url.startsWith('/broken/1080p/init.mp4')) { res.writeHead(404); res.end('nope'); }
+      else if (req.url.startsWith('/good/master.m3u8')) { res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.end(master); }
+      else if (req.url.startsWith('/good/1080p/playlist.jpg')) { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(variant); }
+      else if (req.url.startsWith('/good/1080p/init.mp4')) { res.writeHead(200, { 'Content-Type': 'video/mp4' }); res.end(Buffer.from([0, 0, 0, 24])); }
+      else if (req.url.startsWith('/good/1080p/playlist_000.jpg')) { res.writeHead(200, { 'Content-Type': 'video/MP2T' }); res.end(Buffer.from([0x47, 0x40])); }
+      else { res.writeHead(404); res.end(); }
+    });
+    await new Promise((resolve) => origin.listen(0, '127.0.0.1', resolve));
+    try {
+      const originBase = `http://127.0.0.1:${origin.address().port}`;
+      process.env.NOVA_VERIFY_ALL_MANIFESTS = '1';
+      await startResolver((req, res) => {
+        const u = new URL(req.url, 'http://127.0.0.1');
+        const embed = u.searchParams.get('url') || '';
+        const flavor = embed.includes('bingeapi.st') ? 'good' : 'broken';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, manifestUrl: `${originBase}/${flavor}/master.m3u8` }));
+      });
+
+      const res = await fetch(`${baseUrl}/api/stream-source?tmdbId=991009&type=movie`);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.ok(
+        decodeURIComponent(body.url).includes('/good/master.m3u8'),
+        `expected fallback to good manifest, got: ${body.url}`
+      );
+    } finally {
+      delete process.env.NOVA_VERIFY_ALL_MANIFESTS;
+      await new Promise((resolve) => origin.close(resolve));
+    }
+  });
+
+  it('serves subtitle tracks from /api/subtitles in the frontend shape', async () => {
+    subtitleHandler = (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        subtitles: [
+          { language: 'en', display: 'English', url: 'https://subs.example.com/en.srt', format: 'srt', forced: false, matchScore: 90 },
+        ],
+      }));
+    };
+
+    const res = await fetch(`${baseUrl}/api/subtitles?id=991010`);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.ok(Array.isArray(data));
+    assert.equal(data[0].display, 'English');
+    assert.equal(data[0].language, 'en');
+    assert.ok(data[0].url.startsWith('/api/subtitle-proxy?url='));
+  });
+
   it('subtitle proxy decodes legacy encodings and blocks private hosts', async () => {
     const origin = http.createServer((req, res) => {
       const srt = '1\r\n00:00:01,000 --> 00:00:02,000\r\nCaf\xe9 ferm\xe9\r\n';
