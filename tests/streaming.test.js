@@ -347,7 +347,7 @@ describe('Provider URL building and provider-specific compatibility', () => {
     assert.equal(buildProviderEmbedUrl('vidbolt', { id: 'tt0944947', type: 'tv', season: 1, episode: 1 }), null);
   });
 
-  it('builds BingeAPI movie and TV embed URLs (backup embed-only provider)', () => {
+  it('builds BingeAPI movie and TV embed URLs (backup provider)', () => {
     assert.equal(
       buildProviderEmbedUrl('bingeapi', { id: 550, type: 'movie' }),
       'https://bingeapi.st/embed/movie/550'
@@ -1096,6 +1096,35 @@ describe('Backend /api/stream-source and /api/sources/health endpoints', () => {
     const body = await res.json();
     assert.equal(body.success, false);
     assert.equal(body.code, 'NO_AUTHORIZED_SOURCE');
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
+    assert.ok(calls[2].searchParams.get('url').includes('bingeapi.st'));
+  });
+
+  it('falls back to BingeAPI when Cinesrc and Vidnest extraction fail', async () => {
+    const calls = [];
+    await startResolver((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      calls.push(u);
+      const embed = u.searchParams.get('url') || '';
+      if (embed.includes('bingeapi.st')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, manifestUrl: 'https://cdn.example.com/hls/bingeapi-master.m3u8' }));
+        return;
+      }
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false }));
+    });
+
+    const res = await fetch(`${baseUrl}/api/stream-source?tmdbId=991004&type=movie`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.provider, 'nova_native');
+    assert.equal(body.resolvedBy, 'hls-extraction');
+    assert.equal(
+      body.url,
+      `/api/hls-proxy?url=${encodeURIComponent('https://cdn.example.com/hls/bingeapi-master.m3u8')}`
+    );
+    assert.equal(calls.length, 3);
+    assert.ok(calls[2].searchParams.get('url').includes('bingeapi.st'));
   });
 });

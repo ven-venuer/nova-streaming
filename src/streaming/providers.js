@@ -81,7 +81,7 @@ const VIDNEST_TV_ONLY_CONTROLS = new Set(['prevepisode', 'nextepisode']);
  *   3. Vidlink (https://vidlink.pro/)
  *   4. Vidly (https://vidly.pro/)
  *   5. Vidbolt (https://vidbolt.xyz/)
- *   6. BingeAPI (https://bingeapi.st/) — backup embed only, no extraction
+ *   6. BingeAPI (https://bingeapi.st/) — backup embed + extraction fallback
  *
  * - `mode`: 'direct' (resolved to HLS/MP4 for NovaPlayer) or 'embed' (iframe)
  * - `authorized`: true for first-party/authorized direct stream endpoints

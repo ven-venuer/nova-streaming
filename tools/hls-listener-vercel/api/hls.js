@@ -184,6 +184,16 @@ function shouldSniffResponseBody(response) {
   return SNIFFABLE_CONTENT_TYPES.some((allowed) => contentType.startsWith(allowed));
 }
 
+function stripBingeapiAntiDebug(html) {
+  const marker = '(function(){function Y(V,j)';
+  const markerIndex = html.indexOf(marker);
+  if (markerIndex === -1) return html;
+  const start = html.lastIndexOf('<script>', markerIndex);
+  const end = html.indexOf('</script>', markerIndex);
+  if (start === -1 || end === -1) return html;
+  return html.slice(0, start) + html.slice(end + '</script>'.length);
+}
+
 async function responseLooksLikeManifest(response) {
   if (!shouldSniffResponseBody(response)) return false;
 
@@ -505,13 +515,25 @@ export default async function handler(req, res) {
       'doubleclick.net',
       'googlesyndication.com',
     ];
-    await page.route('**/*', (route) => {
+    await page.route('**/*', async (route) => {
       const request = route.request();
       let hostname = '';
       try {
         hostname = new URL(request.url()).hostname.toLowerCase();
       } catch {
         hostname = '';
+      }
+      // BingeAPI's embed page ships an anti-debug inline script that redirects
+      // automated browsers to google.com; strip it so the player can load.
+      if (hostname === 'bingeapi.st' && request.resourceType() === 'document') {
+        try {
+          const response = await route.fetch();
+          const body = stripBingeapiAntiDebug(await response.text());
+          await route.fulfill({ response, body });
+        } catch {
+          await route.continue().catch(() => {});
+        }
+        return;
       }
       const blockedHost = blockedHosts.some(
         (host) => hostname === host || hostname.endsWith(`.${host}`),

@@ -864,9 +864,12 @@ async function extractNativeStream({ id, mediaType, season, episode }) {
   const embedCandidates = [
     buildProviderEmbedUrl('cinesrc', media, { autoPlay: true, muted: true }),
     buildProviderEmbedUrl('vidnest', media),
+    buildProviderEmbedUrl('bingeapi', media, { autoPlay: true }),
   ].filter(Boolean);
 
+  const extractionStartedAt = Date.now();
   for (const embedUrl of embedCandidates) {
+    if (Date.now() - extractionStartedAt > 40000) break;
     try {
       const response = await fetch(
         `${resolver}/api/hls?url=${encodeURIComponent(embedUrl)}&autoClick=true&timeout=20000`,
