@@ -1,0 +1,38 @@
+name: Warm NOVA Native cache
+
+# Proactively resolve popular titles so first plays hit the persistent
+# Mongo cache (~0.3s) instead of paying live extraction (4-9s).
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Warm popular titles
+        run: |
+          node --input-type=module -e "
+          const movies = [550,603,155,157336,27205,693134,155122,299536,278,238,240,424,13,680,637,76341,11,1891,194,120,539,297762,1022789,872585,1011985,438631,330457,414906,508442,634649,1726,205,260,313369,353486,920,694,324786,396535];
+          const shows = [1396,66732,71446,84773,94997,456,60625,76479,100088,60574,71712,110316,124364,119051,1402,1622,2316,60735,82856,1457,1668,1434,1694,1429,2718];
+          const base = 'https://novamovie.vercel.app/api/stream-source';
+          const items = [
+            ...movies.map(id => ({ tmdbId: id, type: 'movie' })),
+            ...shows.map(id => ({ tmdbId: id, type: 'tv', season: 1, episode: 1 })),
+          ];
+          let ok = 0;
+          for (const item of items) {
+            const qs = new URLSearchParams(Object.entries(item).map(([k, v]) => [k, String(v)]));
+            try {
+              const res = await fetch(base + '?' + qs, { signal: AbortSignal.timeout(60000) });
+              const data = await res.json().catch(() => ({}));
+              console.log(item.type, item.tmdbId, res.status, data.provider || '');
+              if (res.ok) ok++;
+            } catch (err) {
+              console.log(item.type, item.tmdbId, 'ERR', String(err).slice(0, 100));
+            }
+          }
+          console.log('warmed', ok + '/' + items.length);
+          "

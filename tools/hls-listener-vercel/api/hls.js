@@ -544,6 +544,10 @@ export default async function handler(req, res) {
       'takeinternet.com',
       'doubleclick.net',
       'googlesyndication.com',
+      'histats.com',
+      'dtscout.com',
+      'crwdcntrl.net',
+      'mrktmtrcs.net',
     ];
     await page.route('**/*', async (route) => {
       const request = route.request();

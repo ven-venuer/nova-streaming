@@ -2,6 +2,25 @@ import React, { useContext, useRef, useState, useEffect, memo, useCallback } fro
 import { Play, Plus, Check, ThumbsUp, ChevronDown, ChevronLeft, ChevronRight, Film, Tv } from 'lucide-react';
 import { AppContext } from '../App.jsx';
 
+// Fire-and-forget resolver warm-up on hover/focus intent, so pressing Play
+// (or opening details) hits the persistent cache instead of extracting.
+const prefetchedStreamKeys = new Set();
+function warmStreamCache(item) {
+  const id = item?.tmdbId || item?.id;
+  if (!id || !item?.type) return;
+  const season = item._season || 1;
+  const episode = item._episode || 1;
+  const key = item.type === 'tv' ? `tv:${id}:s${season}:e${episode}` : `movie:${id}`;
+  if (prefetchedStreamKeys.has(key)) return;
+  prefetchedStreamKeys.add(key);
+  const params = new URLSearchParams({ tmdbId: String(id), type: item.type });
+  if (item.type === 'tv') {
+    params.set('season', String(season));
+    params.set('episode', String(episode));
+  }
+  fetch(`/api/stream-source?${params.toString()}`).catch(() => {});
+}
+
 const TitleCard = memo(function TitleCard({ item, landscape, rank }) {
   const { setSelectedTitle, playTitle, toggleMyList, myList, myListSet, reactions, toggleReaction } = useContext(AppContext);
   const id = item.tmdbId || item.id;
@@ -35,6 +54,8 @@ const TitleCard = memo(function TitleCard({ item, landscape, rank }) {
       aria-label={`${item.title}${showRank ? `, Ranked number ${rank}` : ''}${hasEpisodeResume ? `, Season ${item._season} Episode ${item._episode}` : ''}`}
       onClick={() => setSelectedTitle(item)}
       onKeyDown={handleKeyDown}
+      onMouseEnter={() => warmStreamCache(item)}
+      onFocus={() => warmStreamCache(item)}
     >
       {imgSrc && !imgError ? (
         <img

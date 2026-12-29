@@ -884,36 +884,85 @@ async function extractNativeStream({ id, mediaType, season, episode }) {
     episode: mediaType === 'tv' ? episode : undefined,
   };
   const embedCandidates = [
-    { url: buildProviderEmbedUrl('cinesrc', media, { autoPlay: true, muted: true }), timeoutMs: 20000 },
-    { url: buildProviderEmbedUrl('bingeapi', media, { autoPlay: true }), timeoutMs: 12000 },
-    { url: buildProviderEmbedUrl('vidnest', media), timeoutMs: 20000 },
+    { providerId: 'cinesrc', url: buildProviderEmbedUrl('cinesrc', media, { autoPlay: true, muted: true }), timeoutMs: 15000 },
+    { providerId: 'vidnest', url: buildProviderEmbedUrl('vidnest', media), timeoutMs: 15000 },
   ].filter((candidate) => candidate.url);
 
-  const extractionStartedAt = Date.now();
-  for (const { url: embedUrl, timeoutMs } of embedCandidates) {
-    if (Date.now() - extractionStartedAt > 40000) break;
-    try {
-      const response = await fetch(
-        `${resolver}/api/hls?url=${encodeURIComponent(embedUrl)}&autoClick=true&timeout=${timeoutMs}`,
-        { signal: AbortSignal.timeout(timeoutMs + 15000) }
-      );
-      if (!response.ok) continue;
-      const data = await response.json();
-      const manifestUrl = validateServerStreamUrl(data?.manifestUrl);
-      if (!manifestUrl) continue;
-      if ((await verifyManifestPlayback(manifestUrl)) === 'broken') continue;
-      extractedStreamCache.set(cacheKey, { manifestUrl, fetchedAt: Date.now() });
-      return manifestUrl;
-    } catch {
-      // Try the next provider
+  // Skip candidates whose encode is known-broken for this title (negative cache).
+  const activeCandidates = [];
+  for (const candidate of embedCandidates) {
+    if (!(await isBrokenCandidate(cacheKey, candidate.providerId))) {
+      activeCandidates.push(candidate);
     }
   }
+  if (!activeCandidates.length) return null;
 
-  return null;
+  // Race candidates in parallel: first verified manifest wins, losers abort.
+  // (BingeAPI extraction is excluded — its Turnstile gate never passes from
+  // datacenter egress, so it only added a guaranteed 12s stall.)
+  const controllers = activeCandidates.map(() => new AbortController());
+  const attempts = activeCandidates.map(async (candidate, index) => {
+    const timeoutTimer = setTimeout(() => controllers[index].abort(), candidate.timeoutMs + 15000);
+    try {
+      const response = await fetch(
+        `${resolver}/api/hls?url=${encodeURIComponent(candidate.url)}&autoClick=true&timeout=${candidate.timeoutMs}`,
+        { signal: controllers[index].signal }
+      );
+      if (!response.ok) throw new Error(`resolver HTTP ${response.status}`);
+      const data = await response.json();
+      const manifestUrl = validateServerStreamUrl(data?.manifestUrl);
+      if (!manifestUrl) throw new Error('no manifest');
+      if ((await verifyManifestPlayback(manifestUrl)) === 'broken') {
+        await markBrokenCandidate(cacheKey, candidate.providerId).catch(() => {});
+        throw new Error('broken segments');
+      }
+      return manifestUrl;
+    } finally {
+      clearTimeout(timeoutTimer);
+    }
+  });
+
+  try {
+    const manifestUrl = await Promise.any(attempts);
+    controllers.forEach((controller) => controller.abort());
+    extractedStreamCache.set(cacheKey, { manifestUrl, fetchedAt: Date.now() });
+    return manifestUrl;
+  } catch {
+    return null;
+  }
 }
 
 // ── Persistent cache for extracted streams (survives serverless cold starts) ──
 const PERSISTENT_STREAM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+// Negative cache: remembers candidates whose encodes 404 on segments, so
+// repeat attempts fail over instantly instead of re-extracting dead streams.
+const BROKEN_CANDIDATE_TTL_MS = 24 * 60 * 60 * 1000;
+const brokenCandidateMemory = new Map();
+
+async function isBrokenCandidate(cacheKey, providerId) {
+  const key = `${cacheKey}|${providerId}`;
+  const memoryHit = brokenCandidateMemory.get(key);
+  if (memoryHit && Date.now() - memoryHit < BROKEN_CANDIDATE_TTL_MS) return true;
+  try {
+    const db = await dbResolver();
+    const doc = await db.collection('broken_manifests').findOne({ _id: key });
+    return Boolean(doc && Date.now() - Number(doc.fetchedAt || 0) < BROKEN_CANDIDATE_TTL_MS);
+  } catch {
+    return false;
+  }
+}
+
+async function markBrokenCandidate(cacheKey, providerId) {
+  const key = `${cacheKey}|${providerId}`;
+  brokenCandidateMemory.set(key, Date.now());
+  const db = await dbResolver();
+  await db.collection('broken_manifests').updateOne(
+    { _id: key },
+    { $set: { fetchedAt: Date.now() } },
+    { upsert: true },
+  );
+}
 
 async function getPersistentStreamCache(cacheKey) {
   const db = await dbResolver();
@@ -998,11 +1047,9 @@ async function verifyManifestPlayback(manifestUrl) {
     if (firstSegment) targets.push(new URL(firstSegment.trim(), variantUrl).href);
     if (!targets.length) return 'unknown';
 
-    for (const target of targets) {
-      const status = await fetchRange(target);
-      if (status === 404 || status === 410) return 'broken';
-      if (status !== 200 && status !== 206) return 'unknown';
-    }
+    const statuses = await Promise.all(targets.map((target) => fetchRange(target)));
+    if (statuses.some((status) => status === 404 || status === 410)) return 'broken';
+    if (statuses.some((status) => status !== 200 && status !== 206)) return 'unknown';
     return 'ok';
   } catch {
     return 'unknown';
